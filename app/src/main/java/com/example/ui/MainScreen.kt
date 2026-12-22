@@ -340,6 +340,8 @@ fun MainScreen(
                         onToggleDate = viewModel::toggleBusinessDate,
                         onTransactionClick = viewModel::openEditForm,
                         onCapitalClick = viewModel::openEditCapitalForm,
+                        onDeleteTransaction = viewModel::deleteTransaction,
+                        onDeleteCapital = viewModel::deleteCapitalEntry,
                         newQuickId = viewModel::newQuickBusinessId,
                         newQuickCapitalId = viewModel::newQuickCapitalId,
                         onQuickSave = { txId, type, amount, note, dateIso, revenue, cost ->

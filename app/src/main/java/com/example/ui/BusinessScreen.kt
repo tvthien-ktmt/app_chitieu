@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -32,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +59,7 @@ import com.example.MainUiState
 import com.example.R
 import com.example.logic.computeWithdrawOverflow
 import com.example.logic.dateToIso
+import com.example.logic.defaultBusinessDateFor
 import com.example.logic.displayMoney
 import com.example.logic.displayOutcomeLabel
 import com.example.logic.displayProfitLossPair
@@ -65,6 +68,7 @@ import com.example.logic.evaluateStrictRevenueCost
 import com.example.logic.formatDateVn
 import com.example.logic.parseMoney
 import com.example.model.Business7DayPoint
+import com.example.model.BusinessTimelineItem
 import com.example.model.CapitalEntry
 import com.example.model.CapitalType
 import com.example.model.Categories
@@ -87,6 +91,7 @@ import com.example.ui.theme.WarningOrangeSoft
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.YearMonth
 import kotlin.math.abs
 
 @Composable
@@ -101,6 +106,8 @@ fun BusinessScreen(
     onToggleDate: (String) -> Unit,
     onTransactionClick: (Transaction) -> Unit,
     onCapitalClick: (CapitalEntry) -> Unit,
+    onDeleteTransaction: (String) -> Unit = {},
+    onDeleteCapital: (String) -> Unit = {},
     newQuickId: () -> String,
     newQuickCapitalId: () -> String,
     onQuickSave: (
@@ -139,17 +146,28 @@ fun BusinessScreen(
     var amountDigits by rememberSaveable { mutableStateOf("") }
     var amountError by rememberSaveable { mutableStateOf<String?>(null) }
     var note by rememberSaveable { mutableStateOf("") }
-    var dateIso by rememberSaveable { mutableStateOf(dateToIso(LocalDate.now())) }
+    var dateIso by rememberSaveable {
+        mutableStateOf(dateToIso(defaultBusinessDateFor(state.selectedMonth, state.today)))
+    }
     var dateManuallyPicked by rememberSaveable { mutableStateOf(false) }
     var pendingDocId by rememberSaveable { mutableStateOf(newQuickId()) }
     var pendingCapitalId by rememberSaveable { mutableStateOf(newQuickCapitalId()) }
     var isSaveLocked by remember { mutableStateOf(false) }
     var selectedChartDate by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteItem by remember { mutableStateOf<BusinessTimelineItem?>(null) }
+    // Expand days by default so users immediately see Lời/Lỗ/Vốn rows and their delete buttons.
+    var collapsedDates by rememberSaveable { mutableStateOf(emptyList<String>()) }
 
-    DisposableEffect(lifecycleOwner, dateManuallyPicked) {
+    LaunchedEffect(state.selectedMonth, state.today) {
+        if (!dateManuallyPicked) {
+            dateIso = dateToIso(defaultBusinessDateFor(state.selectedMonth, state.today))
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, dateManuallyPicked, state.selectedMonth) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && !dateManuallyPicked) {
-                dateIso = dateToIso(LocalDate.now())
+                dateIso = dateToIso(defaultBusinessDateFor(state.selectedMonth, LocalDate.now()))
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -245,11 +263,12 @@ fun BusinessScreen(
                 Text(
                     text = when {
                         fundSummary == null && state.businessFundState is BusinessFundState.Error ->
-                            "Chưa tải được quỹ. Kiểm tra mạng."
+                            "Chưa tải được quỹ. Kiểm tra mạng hoặc bấm Thử lại."
                         fundSummary == null -> "Đang tính toán toàn thời gian…"
+                        hideAmounts -> "Tách riêng khỏi tiền cá nhân (toàn thời gian)"
                         fundSummary.currentFund < 0L ->
                             "Quỹ đang âm — tiền rút/lỗ vượt vốn + lời."
-                        else -> "Tách riêng khỏi tiền cá nhân (Vốn − Rút + Lời − Lỗ)"
+                        else -> "Vốn ${displayMoney(fundSummary.netCapital, false)} · Lời/lỗ ${displaySigned(fundSummary.netProfitLoss, false)} (tất cả)"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (fundSummary != null && fundSummary.currentFund < 0L && !hideAmounts) {
@@ -307,8 +326,14 @@ fun BusinessScreen(
                         .weight(1f)
                         .testTag("business_summary_card"),
                 ) {
+                    val isCurrentMonth = state.selectedMonth == YearMonth.from(state.today)
+                    val profitCardLabel = if (isCurrentMonth) {
+                        "Lời ròng tháng này"
+                    } else {
+                        "Lời ròng T${state.selectedMonth.monthValue.toString().padStart(2, '0')}/${state.selectedMonth.year}"
+                    }
                     Text(
-                        text = "Lời ròng tháng này",
+                        text = profitCardLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary,
                         maxLines = 1,
@@ -590,12 +615,19 @@ fun BusinessScreen(
                             .testTag("business_note_input"),
                     )
                     Spacer(modifier = Modifier.height(8.dp))
+                    val isViewingOtherMonth = state.selectedMonth != YearMonth.from(state.today)
+                    val otherMonthHint = if (isViewingOtherMonth) {
+                        "Đang xem tháng ${state.selectedMonth.monthValue.toString().padStart(2, '0')}/${state.selectedMonth.year} — kiểm tra lại ngày trước khi lưu."
+                    } else {
+                        null
+                    }
                     DateSelectorField(
                         dateIso = dateIso,
                         onDateSelected = {
                             dateIso = it
                             dateManuallyPicked = true
                         },
+                        helperText = otherMonthHint,
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
@@ -671,7 +703,7 @@ fun BusinessScreen(
                             }
                             note = ""
                             dateManuallyPicked = false
-                            dateIso = dateToIso(LocalDate.now())
+                            dateIso = dateToIso(defaultBusinessDateFor(state.selectedMonth, LocalDate.now()))
                             scope.launch {
                                 delay(1000L)
                                 isSaveLocked = false
@@ -714,7 +746,7 @@ fun BusinessScreen(
 
         item(key = "reminder") {
             Text(
-                text = "Quỹ kinh doanh độc lập với tiền cá nhân. Thêm vốn hay rút ra không tạo THU/CHI và không tính vào lời/lỗ.",
+                text = "Quỹ kinh doanh độc lập với tiền cá nhân. Thêm vốn/rút ra không tạo THU/CHI, và tiền chi cá nhân (kể cả ghi chú \"kinh doanh\") không cộng vào vốn kinh doanh.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -735,7 +767,7 @@ fun BusinessScreen(
                     LoadingStateView()
                 }
             }
-            (state.isWaitingForNetwork && state.isCapitalWaitingForNetwork) &&
+            (state.isWaitingForNetwork || state.isCapitalWaitingForNetwork) &&
                 state.businessTimelineGroups.isEmpty() -> {
                 item(key = "waiting_network") {
                     ErrorStateView(
@@ -754,7 +786,7 @@ fun BusinessScreen(
                     items = state.businessTimelineGroups,
                     key = { group -> group.date },
                 ) { group ->
-                    val expanded = state.businessExpandedDates.contains(group.date)
+                    val expanded = group.date !in collapsedDates
                     val netColor = when {
                         hideAmounts -> TextPrimary
                         group.netProfitLoss > 0 -> IncomeGreen
@@ -768,7 +800,14 @@ fun BusinessScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clickable { onToggleDate(group.date) },
+                                .clickable {
+                                    collapsedDates = if (expanded) {
+                                        collapsedDates + group.date
+                                    } else {
+                                        collapsedDates - group.date
+                                    }
+                                    onToggleDate(group.date)
+                                },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -849,6 +888,7 @@ fun BusinessScreen(
                                         item = item,
                                         onTransactionClick = onTransactionClick,
                                         onCapitalClick = onCapitalClick,
+                                        onDeleteRequest = { pendingDeleteItem = it },
                                     )
                                 }
                             }
@@ -857,6 +897,48 @@ fun BusinessScreen(
                 }
             }
         }
+    }
+
+    val targetToDelete = pendingDeleteItem
+    if (targetToDelete != null) {
+        val (titleText, bodyText) = when (targetToDelete) {
+            is BusinessTimelineItem.ProfitLoss -> {
+                val label = if (targetToDelete.tx.txType == TxType.LAI) "lời" else "lỗ"
+                "Xóa khoản $label?" to "Ghi chép này sẽ bị xóa khỏi quỹ kinh doanh và lời ròng tháng. Tiền cá nhân không bị ảnh hưởng."
+            }
+            is BusinessTimelineItem.Capital -> {
+                val label = if (targetToDelete.entry.capitalType == CapitalType.VON) "thêm vốn" else "rút vốn"
+                "Xóa khoản $label?" to "Khoản $label này sẽ bị xóa khỏi quỹ kinh doanh. Tiền cá nhân không bị ảnh hưởng."
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingDeleteItem = null },
+            containerColor = CardSurface,
+            title = { Text(titleText, color = TextPrimary) },
+            text = { Text(bodyText, color = TextSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteItem = null
+                        when (targetToDelete) {
+                            is BusinessTimelineItem.ProfitLoss -> onDeleteTransaction(targetToDelete.tx.id)
+                            is BusinessTimelineItem.Capital -> onDeleteCapital(targetToDelete.entry.id)
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("business_confirm_delete_dialog"),
+                ) {
+                    Text("Xóa", color = ExpenseRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteItem = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Hủy", color = TextSecondary)
+                }
+            },
+        )
     }
 }
 

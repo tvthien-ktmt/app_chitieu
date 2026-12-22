@@ -9,6 +9,15 @@ import com.example.model.CapitalType
 import com.example.model.StrictRevCostOutcome
 import com.example.model.Transaction
 import com.example.model.TxType
+import java.time.LocalDate
+import java.time.YearMonth
+
+/**
+ * Returns today when viewing the current month, or the 1st day of [selectedMonth]
+ * when browsing a past or future month so entries land in the month the user expects.
+ */
+fun defaultBusinessDateFor(selectedMonth: YearMonth, today: LocalDate): LocalDate =
+    if (YearMonth.from(today) == selectedMonth) today else selectedMonth.atDay(1)
 
 /**
  * Strictly keeps only personal transactions (THU and CHI).

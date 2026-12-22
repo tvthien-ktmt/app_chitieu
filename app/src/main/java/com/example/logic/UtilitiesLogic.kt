@@ -43,6 +43,9 @@ fun validateCategoryName(
         return "Tối đa ${UtilityLimits.MAX_CATEGORIES_PER_TYPE} danh mục."
     }
     val normNew = normalizeVi(trimmed)
+    if (excludingName == null && normNew == normalizeVi(Categories.BUSINESS)) {
+        return "Tên \"Kinh doanh\" dành riêng cho quỹ kinh doanh."
+    }
     val dup = existingList.any { existing ->
         if (excludingName != null && existing.equals(excludingName, ignoreCase = false)) {
             false

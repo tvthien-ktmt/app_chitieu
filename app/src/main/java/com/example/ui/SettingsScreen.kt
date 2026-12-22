@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -115,7 +116,7 @@ fun SettingsScreen(
     val themeMode = LocalThemeMode.current
     val setThemeMode = LocalSetThemeMode.current
     val listState = rememberLazyListState()
-    var limitDigits by rememberSaveable(state.selectedMonth.toString()) {
+    var limitDigits by rememberSaveable(state.selectedMonth.toString(), state.monthlyLimit) {
         mutableStateOf(state.monthlyLimit?.toString().orEmpty())
     }
     val amountTransform = remember { VndVisualTransformation() }
@@ -806,8 +807,10 @@ fun SettingsScreen(
                     else -> {
                         val chiCategories = state.userCategories.chi
                         val draftValues = chiCategories.associateWith { cat ->
-                            rememberSaveable(cat, state.categoryLimits[cat]) {
-                                mutableStateOf(state.categoryLimits[cat]?.toString().orEmpty())
+                            key(cat) {
+                                rememberSaveable(cat, state.categoryLimits[cat]) {
+                                    mutableStateOf(state.categoryLimits[cat]?.toString().orEmpty())
+                                }
                             }
                         }
                         chiCategories.forEachIndexed { idx, cat ->

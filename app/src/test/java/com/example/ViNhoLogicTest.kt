@@ -86,6 +86,7 @@ import com.example.logic.buildBusinessTimelineByDate
 import com.example.logic.computeBusinessFundSummary
 import com.example.logic.computeBusinessMonthSummary
 import com.example.logic.computeWithdrawOverflow
+import com.example.logic.defaultBusinessDateFor
 import com.example.logic.evaluateStrictRevenueCost
 import com.example.logic.filterPersonalTransactions
 import com.example.model.CapitalEntry
@@ -737,6 +738,8 @@ class ViNhoLogicTest {
         assertTrue(validateCategoryName("an uong", existing) != null) // diacritic duplicate
         assertTrue(validateCategoryName("A".repeat(31), existing) != null)
         assertNull(validateCategoryName("Cà phê", existing))
+        assertTrue(validateCategoryName("Kinh doanh", existing) != null)
+        assertTrue(validateCategoryName("kinh doanh", existing) != null)
         // Renaming same category without changing case/diacritic is allowed
         assertNull(validateCategoryName("Ăn uống", existing, excludingName = "Ăn uống"))
 
@@ -1024,5 +1027,51 @@ class ViNhoLogicTest {
         assertEquals(0L, day.capitalWithdrawn)
         assertTrue(day.hasCapitalMovement)
         assertEquals(listOf("tx_l2", "tx_l1", "cap_c1"), day.items.map { it.id })
+    }
+
+    @Test
+    fun crossYearCapitalAndPersonalChiBusinessNoteIsolation() {
+        val dec22 = LocalDate.of(2026, 12, 22)
+        assertEquals(dec22, defaultBusinessDateFor(YearMonth.of(2026, 12), dec22))
+        assertEquals(LocalDate.of(2027, 1, 1), defaultBusinessDateFor(YearMonth.of(2027, 1), dec22))
+
+        val decCapital = listOf(
+            CapitalEntry(
+                id = "c_dec",
+                type = CapitalType.VON.code,
+                amount = 500_000L,
+                date = "2026-12-22",
+                note = "Nạp vốn đầu kỳ",
+                createdAt = 1000L,
+            ),
+        )
+        // Personal CHI mentioning "kinh doanh" in note MUST NOT touch business capital/fund/profit
+        val decPersonalChi = listOf(
+            tx("chi_biz", TxType.CHI, 200_000L, category = "Khác", note = "mua đồ kinh doanh", date = "2026-12-25"),
+        )
+        val janBusinessTxs = listOf(
+            tx("jan_lai", TxType.LAI, 100_000L, date = "2027-01-01"),
+            tx("jan_lo", TxType.LO, 30_000L, date = "2027-01-01"),
+        )
+
+        val allTxs = decPersonalChi + janBusinessTxs
+        val fund = computeBusinessFundSummary(decCapital, allTxs)
+        assertEquals(500_000L, fund.netCapital)
+        assertEquals(70_000L, fund.netProfitLoss)
+        assertEquals(570_000L, fund.currentFund)
+
+        // Dec month profit/loss is 0; Jan month profit/loss is +70k (Lời 100k, Lỗ 30k)
+        val decBizMonth = computeBusinessMonthSummary(decPersonalChi)
+        assertEquals(0L, decBizMonth.laiRong)
+        val janBizMonth = computeBusinessMonthSummary(janBusinessTxs)
+        assertEquals(100_000L, janBizMonth.loi)
+        assertEquals(30_000L, janBizMonth.lo)
+        assertEquals(70_000L, janBizMonth.laiRong)
+
+        // Personal balance reflects ONLY personal CHI (-200k), unaffected by capital or LAI/LO
+        val personalSummary = computeMonthlySummary(allTxs, carry = 0L)
+        assertEquals(0L, personalSummary.thu)
+        assertEquals(200_000L, personalSummary.chi)
+        assertEquals(-200_000L, personalSummary.balance)
     }
 }

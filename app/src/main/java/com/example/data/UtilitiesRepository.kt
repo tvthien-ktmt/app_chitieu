@@ -19,6 +19,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
@@ -651,18 +652,35 @@ class UtilitiesRepository(
             val cleanCats = categories.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             var latestDate: String? = null
             if (cleanCats.isNotEmpty()) {
+                val catSet = cleanCats.toSet()
                 // Chunk in groups of 10 to respect Firestore whereIn limits even with custom lists.
-                for (chunk in cleanCats.chunked(10)) {
-                    val snap = txCol(userId)
-                        .whereEqualTo("type", TxType.CHI.code)
-                        .whereIn("category", chunk)
-                        .orderBy("date", Query.Direction.DESCENDING)
-                        .limit(1)
-                        .get(Source.SERVER)
-                        .await()
-                    val dateStr = snap.documents.firstOrNull()?.getString("date")
-                    if (dateStr != null && (latestDate == null || dateStr > latestDate)) {
-                        latestDate = dateStr
+                try {
+                    for (chunk in cleanCats.chunked(10)) {
+                        val snap = txCol(userId)
+                            .whereEqualTo("type", TxType.CHI.code)
+                            .whereIn("category", chunk)
+                            .orderBy("date", Query.Direction.DESCENDING)
+                            .limit(1)
+                            .get(Source.SERVER)
+                            .await()
+                        val dateStr = snap.documents.firstOrNull()?.getString("date")
+                        if (dateStr != null && (latestDate == null || dateStr > latestDate)) {
+                            latestDate = dateStr
+                        }
+                    }
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+                        val snap = txCol(userId)
+                            .whereEqualTo("type", TxType.CHI.code)
+                            .get(Source.SERVER)
+                            .await()
+                        latestDate = snap.documents
+                            .asSequence()
+                            .filter { it.getString("category")?.trim() in catSet }
+                            .mapNotNull { it.getString("date") }
+                            .maxOrNull()
+                    } else {
+                        throw e
                     }
                 }
             }

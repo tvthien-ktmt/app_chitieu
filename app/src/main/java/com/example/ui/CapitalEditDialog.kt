@@ -18,6 +18,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -35,9 +37,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.logic.computeWithdrawOverflow
 import com.example.logic.displayMoney
 import com.example.logic.displaySigned
@@ -89,6 +93,7 @@ fun BusinessTimelineRow(
     item: BusinessTimelineItem,
     onTransactionClick: (com.example.model.Transaction) -> Unit,
     onCapitalClick: (CapitalEntry) -> Unit,
+    onDeleteRequest: (BusinessTimelineItem) -> Unit = {},
 ) {
     val hideAmounts = LocalHideAmounts.current
     val (badgeLabel, badgeTextColor, badgeBgColor, titleText, amountText, amountColor) = when (item) {
@@ -149,7 +154,7 @@ fun BusinessTimelineRow(
                     is BusinessTimelineItem.Capital -> onCapitalClick(item.entry)
                 }
             }
-            .padding(vertical = 8.dp)
+            .padding(vertical = 6.dp)
             .testTag("business_item_${item.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -183,7 +188,7 @@ fun BusinessTimelineRow(
                 )
             }
         }
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = amountText,
             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -191,6 +196,16 @@ fun BusinessTimelineRow(
             maxLines = 1,
             softWrap = false,
         )
+        IconButton(
+            onClick = { onDeleteRequest(item) },
+            modifier = Modifier.testTag("business_delete_${item.id}"),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_delete),
+                contentDescription = "Xóa $badgeLabel",
+                tint = TextSecondary,
+            )
+        }
     }
 }
 

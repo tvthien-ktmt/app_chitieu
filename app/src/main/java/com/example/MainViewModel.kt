@@ -1709,8 +1709,9 @@ class MainViewModel(
                 if (!type.isBusiness && (_uiState.value.isSearchScreenOpen || _uiState.value.searchResults != null)) {
                     loadSearch(_uiState.value.searchRange)
                 }
-                if (type == TxType.CHI && category in _uiState.value.streakConfig.categories) {
-                    refreshStreakQuery(_uiState.value.streakConfig.categories)
+                val streakCats = _uiState.value.streakConfig.categories
+                if (!type.isBusiness && streakCats.isNotEmpty() && (isEdit || (type == TxType.CHI && category in streakCats))) {
+                    refreshStreakQuery(streakCats)
                 }
                 if (type == TxType.CHI && txMonth < YearMonth.from(LocalDate.now())) {
                     lastLoadedEmergencyMonth = null
@@ -1734,6 +1735,10 @@ class MainViewModel(
                 loadPreviousMonth(_uiState.value.selectedMonth)
                 if (_uiState.value.isSearchScreenOpen || _uiState.value.searchResults != null) {
                     loadSearch(_uiState.value.searchRange)
+                }
+                val streakCats = _uiState.value.streakConfig.categories
+                if (streakCats.isNotEmpty()) {
+                    refreshStreakQuery(streakCats)
                 }
             },
             onFailure = { emitText("Không xóa được") },

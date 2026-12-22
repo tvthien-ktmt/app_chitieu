@@ -14,9 +14,11 @@ import com.google.firebase.firestore.AggregateField
 import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -187,14 +189,33 @@ class MoneyRepository(
         val startIso = monthStartIso(month)
         val path = "users/$userId/transactions"
         return try {
-            val aggregateSnapshot = transactionsCol(userId)
-                .whereIn("type", listOf(TxType.THU.code, TxType.CHI.code))
-                .whereLessThan("date", startIso)
-                .aggregate(AggregateField.sum("signed"))
-                .get(AggregateSource.SERVER)
-                .await()
-            val raw = aggregateSnapshot.get(AggregateField.sum("signed"))
-            val value = (raw as? Number)?.toLong() ?: 0L
+            val value = try {
+                val aggregateSnapshot = transactionsCol(userId)
+                    .whereIn("type", listOf(TxType.THU.code, TxType.CHI.code))
+                    .whereLessThan("date", startIso)
+                    .aggregate(AggregateField.sum("signed"))
+                    .get(AggregateSource.SERVER)
+                    .await()
+                val raw = aggregateSnapshot.get(AggregateField.sum("signed"))
+                (raw as? Number)?.toLong() ?: 0L
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+                    val snap = transactionsCol(userId)
+                        .whereLessThan("date", startIso)
+                        .get(Source.SERVER)
+                        .await()
+                    snap.documents.sumOf { doc ->
+                        val type = doc.getString("type")
+                        if (type == TxType.THU.code || type == TxType.CHI.code) {
+                            (doc.get("signed") as? Number)?.toLong() ?: 0L
+                        } else {
+                            0L
+                        }
+                    }
+                } else {
+                    throw e
+                }
+            }
             Result.success(value)
         } catch (e: CancellationException) {
             throw e

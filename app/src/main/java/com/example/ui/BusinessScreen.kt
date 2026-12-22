@@ -198,6 +198,7 @@ fun BusinessScreen(
             Business7DayChartCard(
                 points = state.business7DayPoints,
                 isLoading = state.isLoadingBusiness7Days,
+                isWaitingForNetwork = state.isBusiness7DaysWaitingForNetwork,
                 errorMessage = state.business7DaysError,
                 selectedDateIso = selectedChartDate,
                 onSelectDate = { date ->
@@ -577,6 +578,7 @@ fun BusinessScreen(
 private fun Business7DayChartCard(
     points: List<Business7DayPoint>,
     isLoading: Boolean,
+    isWaitingForNetwork: Boolean,
     errorMessage: String?,
     selectedDateIso: String?,
     onSelectDate: (String) -> Unit,
@@ -620,6 +622,25 @@ private fun Business7DayChartCard(
                         .fillMaxWidth()
                         .padding(vertical = 16.dp),
                 )
+            }
+            isWaitingForNetwork -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "—",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = TextSecondary,
+                    )
+                    TextButton(
+                        onClick = onRetry,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(text = "Thử lại", color = BrandPrimary)
+                    }
+                }
             }
             points.none { it.hasData } -> {
                 Text(

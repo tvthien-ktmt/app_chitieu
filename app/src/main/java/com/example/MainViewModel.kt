@@ -90,6 +90,7 @@ data class MainUiState(
     // Prompt 5: 7-day business chart
     val business7DayTransactions: List<Transaction> = emptyList(),
     val isLoadingBusiness7Days: Boolean = true,
+    val isBusiness7DaysFromCache: Boolean = false,
     val business7DaysError: String? = null,
     // Prompt 6: Previous month comparison
     val previousMonthTransactions: List<Transaction>? = null,
@@ -101,6 +102,7 @@ data class MainUiState(
     // Prompt 8: Debts ledger
     val debts: List<DebtItem> = emptyList(),
     val isDebtsLoaded: Boolean = false,
+    val isDebtsFromCache: Boolean = false,
     val debtsError: String? = null,
     val isDebtScreenOpen: Boolean = false,
 ) {
@@ -155,8 +157,20 @@ data class MainUiState(
     val dueRecurringItems: List<RecurringItem>
         get() = recurringItems.filter { isRecurringDue(it, today = today) }
 
+    val isBusiness7DaysWaitingForNetwork: Boolean
+        get() = !isLoadingBusiness7Days &&
+            business7DaysError == null &&
+            isBusiness7DaysFromCache &&
+            business7DayTransactions.isEmpty()
+
+    val isDebtsWaitingForNetwork: Boolean
+        get() = isDebtsLoaded &&
+            debtsError == null &&
+            isDebtsFromCache &&
+            debts.isEmpty()
+
     val debtSummary: DebtSummary?
-        get() = if (!isDebtsLoaded || debtsError != null) null else computeDebtSummary(debts)
+        get() = if (!isDebtsLoaded || debtsError != null || isDebtsWaitingForNetwork) null else computeDebtSummary(debts)
 }
 
 class MainViewModel(
@@ -375,8 +389,15 @@ class MainViewModel(
                     if (error is CancellationException) throw error
                     _uiState.update { it.copy(debtsError = "Không tải được sổ nợ.") }
                 }
-                .collect { items ->
-                    _uiState.update { it.copy(debts = items, isDebtsLoaded = true, debtsError = null) }
+                .collect { snapshot ->
+                    _uiState.update {
+                        it.copy(
+                            debts = snapshot.debts,
+                            isDebtsLoaded = true,
+                            isDebtsFromCache = snapshot.isFromCache,
+                            debtsError = null,
+                        )
+                    }
                 }
         }
     }
@@ -398,11 +419,12 @@ class MainViewModel(
                         )
                     }
                 }
-                .collect { items ->
+                .collect { snapshot ->
                     _uiState.update {
                         it.copy(
-                            business7DayTransactions = items,
+                            business7DayTransactions = snapshot.transactions,
                             isLoadingBusiness7Days = false,
+                            isBusiness7DaysFromCache = snapshot.isFromCache,
                             business7DaysError = null,
                         )
                     }

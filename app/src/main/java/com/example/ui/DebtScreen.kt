@@ -30,6 +30,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,7 +71,9 @@ import java.time.LocalDate
 fun DebtScreen(
     debts: List<DebtItem>,
     isLoaded: Boolean,
+    isWaitingForNetwork: Boolean,
     errorMessage: String?,
+    snackbarHostState: SnackbarHostState,
     onClose: () -> Unit,
     onRetry: () -> Unit,
     onSaveDebt: (
@@ -108,6 +112,7 @@ fun DebtScreen(
             .fillMaxSize()
             .safeDrawingPadding(),
         containerColor = AppBackground,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             Row(
                 modifier = Modifier
@@ -177,6 +182,14 @@ fun DebtScreen(
                 }
                 !isLoaded -> {
                     item(key = "debt_loading") { LoadingStateView() }
+                }
+                isWaitingForNetwork -> {
+                    item(key = "debt_waiting_network") {
+                        ErrorStateView(
+                            message = "Đang chờ kết nối mạng…",
+                            onRetry = onRetry,
+                        )
+                    }
                 }
                 else -> {
                     if (unpaid.isEmpty()) {

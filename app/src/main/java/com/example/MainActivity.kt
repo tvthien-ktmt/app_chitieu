@@ -80,7 +80,7 @@ private fun ViNhoApp(
         if (!isAllowedOwner) {
             UnauthorizedScreen(
                 onSignOut = {
-                    ReminderManager.cancel(context)
+                    ReminderManager.disableAndCancel(context)
                     scope.launch {
                         authRepository.signOut(context)
                     }
@@ -109,7 +109,7 @@ private fun ViNhoApp(
                     email = user.email,
                     onSignOut = {
                         viewModel.shutdown()
-                        ReminderManager.cancel(context)
+                        ReminderManager.disableAndCancel(context)
                         scope.launch {
                             authRepository.signOut(context)
                         }

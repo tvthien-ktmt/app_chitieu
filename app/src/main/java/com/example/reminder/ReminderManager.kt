@@ -96,6 +96,13 @@ object ReminderManager {
         am.cancel(buildAlarmPendingIntent(appContext))
     }
 
+    fun disableAndCancel(context: Context) {
+        prefs(context).edit()
+            .putBoolean(KEY_ENABLED, false)
+            .apply()
+        cancel(context)
+    }
+
     fun scheduleNext(
         context: Context,
         hour: Int,

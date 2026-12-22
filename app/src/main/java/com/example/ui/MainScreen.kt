@@ -119,7 +119,9 @@ fun MainScreen(
         DebtScreen(
             debts = state.debts,
             isLoaded = state.isDebtsLoaded,
+            isWaitingForNetwork = state.isDebtsWaitingForNetwork,
             errorMessage = state.debtsError,
+            snackbarHostState = snackbarHostState,
             onClose = viewModel::closeDebtScreen,
             onRetry = viewModel::retryDebts,
             onSaveDebt = viewModel::saveDebt,

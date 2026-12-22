@@ -29,6 +29,16 @@ import kotlinx.coroutines.tasks.await
 import java.time.LocalDate
 import java.time.YearMonth
 
+data class Business7DaysSnapshot(
+    val transactions: List<Transaction>,
+    val isFromCache: Boolean,
+)
+
+data class DebtsSnapshot(
+    val debts: List<DebtItem>,
+    val isFromCache: Boolean,
+)
+
 class ExtraRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -142,7 +152,7 @@ class ExtraRepository(
 
     // --- Business 7 Days (Prompt 5) ---
 
-    fun observeBusiness7Days(userId: String, today: LocalDate): Flow<List<Transaction>> = callbackFlow {
+    fun observeBusiness7Days(userId: String, today: LocalDate): Flow<Business7DaysSnapshot> = callbackFlow {
         if (userId.isBlank() || auth.currentUser?.uid != userId) {
             close(IllegalStateException("Chưa đăng nhập."))
             return@callbackFlow
@@ -165,7 +175,12 @@ class ExtraRepository(
                     val items = snapshot.documents.mapNotNull { doc ->
                         runCatching { doc.toObject(Transaction::class.java) }.getOrNull()
                     }.filter { it.txType.isBusiness }
-                    trySend(items)
+                    trySend(
+                        Business7DaysSnapshot(
+                            transactions = items,
+                            isFromCache = snapshot.metadata.isFromCache,
+                        )
+                    )
                 }
             }
         awaitClose { listener.remove() }
@@ -371,7 +386,7 @@ class ExtraRepository(
 
     // --- Debts Ledger (Prompt 8) ---
 
-    fun observeDebts(userId: String): Flow<List<DebtItem>> = callbackFlow {
+    fun observeDebts(userId: String): Flow<DebtsSnapshot> = callbackFlow {
         if (userId.isBlank() || auth.currentUser?.uid != userId) {
             close(IllegalStateException("Chưa đăng nhập."))
             return@callbackFlow
@@ -390,7 +405,12 @@ class ExtraRepository(
                     val items = snapshot.documents.mapNotNull { doc ->
                         runCatching { doc.toObject(DebtItem::class.java) }.getOrNull()
                     }.sortedWith(compareByDescending<DebtItem> { it.date }.thenByDescending { it.createdAt })
-                    trySend(items)
+                    trySend(
+                        DebtsSnapshot(
+                            debts = items,
+                            isFromCache = snapshot.metadata.isFromCache,
+                        )
+                    )
                 }
             }
         awaitClose { listener.remove() }

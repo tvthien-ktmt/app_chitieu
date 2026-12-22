@@ -216,37 +216,38 @@ fun OverviewScreen(
                             )
                         }
                         val dueDay = effectiveDueDay(rec.dayOfMonth, currentMonth)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = rec.name,
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${formatMoney(rec.amount)} · Ngày $dueDay",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextSecondary,
-                                )
-                            }
-                            TextButton(
-                                onClick = { onSkipRecurring(rec) },
-                                modifier = Modifier.heightIn(min = 48.dp),
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = rec.name,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${formatMoney(rec.amount)} · Ngày $dueDay",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(text = "Bỏ qua tháng này", color = TextSecondary)
-                            }
-                            TextButton(
-                                onClick = { confirmRecurringId = rec.id },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("recurring_log_${rec.id}"),
-                            ) {
-                                Text(text = "Ghi", color = BrandPrimary, fontWeight = FontWeight.Bold)
+                                TextButton(
+                                    onClick = { onSkipRecurring(rec) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(text = "Bỏ qua tháng này", color = TextSecondary)
+                                }
+                                TextButton(
+                                    onClick = { confirmRecurringId = rec.id },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("recurring_log_${rec.id}"),
+                                ) {
+                                    Text(text = "Ghi", color = BrandPrimary, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }

@@ -1,0 +1,59 @@
+{
+  "entities": {
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Một giao dịch thu, chi, hoặc lời/lỗ kinh doanh theo ngày.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["THU", "CHI", "LAI", "LO"],
+          "description": "Loại giao dịch: THU, CHI, LAI (lời kinh doanh), LO (lỗ kinh doanh)."
+        },
+        "amount": {
+          "type": "integer",
+          "description": "Số tiền nguyên dương theo đơn vị đồng, từ 1 đến 999999999999."
+        },
+        "signed": {
+          "type": "integer",
+          "description": "Giá trị có dấu: bằng amount nếu THU/LAI, bằng -amount nếu CHI/LO."
+        },
+        "category": {
+          "type": "string",
+          "description": "Danh mục giao dịch (1 đến 50 ký tự). Với LAI/LO là 'Kinh doanh'."
+        },
+        "note": {
+          "type": "string",
+          "description": "Ghi chú không bắt buộc, tối đa 100 ký tự."
+        },
+        "date": {
+          "type": "string",
+          "description": "Ngày giao dịch định dạng yyyy-MM-dd."
+        }
+      },
+      "required": ["type", "amount", "signed", "category", "note", "date"]
+    },
+    "MonthlyLimit": {
+      "title": "MonthlyLimit",
+      "description": "Hạn mức chi tiêu của một tháng.",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": "integer",
+          "description": "Hạn mức chi tiêu nguyên dương theo đơn vị đồng, từ 1 đến 999999999999."
+        }
+      },
+      "required": ["amount"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Danh sách giao dịch riêng tư của từng người dùng."
+    },
+    "/users/{userId}/limits/{monthId}": {
+      "schema": { "$ref": "#/entities/MonthlyLimit" },
+      "description": "Hạn mức chi tiêu theo tháng (monthId dạng yyyy-MM) của từng người dùng."
+    }
+  }
+}

@@ -1,0 +1,94 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMonthId(monthId) {
+      return monthId is string &&
+             monthId.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['type', 'amount', 'signed', 'category', 'note', 'date']) &&
+             data.keys().hasOnly(['type', 'amount', 'signed', 'category', 'note', 'date']) &&
+             data.type in ['THU', 'CHI', 'LAI', 'LO'] &&
+             data.amount is int &&
+             data.amount >= 1 &&
+             data.amount <= 999999999999 &&
+             data.signed is int &&
+             (
+               ((data.type == 'THU' || data.type == 'LAI') && data.signed == data.amount) ||
+               ((data.type == 'CHI' || data.type == 'LO') && data.signed == -data.amount)
+             ) &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 50 &&
+             ((data.type != 'LAI' && data.type != 'LO') || data.category == 'Kinh doanh') &&
+             data.note is string &&
+             data.note.size() <= 100 &&
+             data.date is string &&
+             data.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function isValidLimit(data) {
+      return data.keys().hasAll(['amount']) &&
+             data.keys().hasOnly(['amount']) &&
+             data.amount is int &&
+             data.amount >= 1 &&
+             data.amount <= 999999999999;
+    }
+
+    match /users/{userId}/transactions/{txId} {
+      allow get: if isOwner(userId) && isValidId(txId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(txId) &&
+                       isValidTransaction(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(txId) &&
+                       isValidTransaction(incoming()) &&
+                       incoming().diff(existing()).affectedKeys()
+                         .hasOnly(['type', 'amount', 'signed', 'category', 'note', 'date']);
+      allow delete: if isOwner(userId) && isValidId(txId);
+    }
+
+    match /users/{userId}/limits/{monthId} {
+      allow get: if isOwner(userId) && isValidMonthId(monthId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidMonthId(monthId) &&
+                       isValidLimit(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidMonthId(monthId) &&
+                       isValidLimit(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['amount']);
+      allow delete: if isOwner(userId) && isValidMonthId(monthId);
+    }
+  }
+}

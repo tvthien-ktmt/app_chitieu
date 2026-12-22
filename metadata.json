@@ -1,0 +1,6 @@
+{
+  "name": "Ví Nhỏ",
+  "description": "Ghi chép thu chi và lời lỗ kinh doanh cá nhân",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

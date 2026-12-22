@@ -124,6 +124,7 @@ fun MainScreen(
             snackbarHostState = snackbarHostState,
             onClose = viewModel::closeDebtScreen,
             onRetry = viewModel::retryDebts,
+            onCheckDebtHasTransaction = viewModel::checkDebtHasTransaction,
             onSaveDebt = viewModel::saveDebt,
             onDeleteDebt = viewModel::deleteDebt,
             onMarkPaid = viewModel::markDebtPaid,

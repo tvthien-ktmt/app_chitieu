@@ -87,6 +87,9 @@ private fun ViNhoApp(
                 },
             )
         } else {
+            LaunchedEffect(user.uid) {
+                ReminderManager.rescheduleIfEnabled(context, forceTomorrow = false)
+            }
             key(user.uid) {
                 val viewModel: MainViewModel = viewModel(
                     key = user.uid,

@@ -416,6 +416,21 @@ class ExtraRepository(
         awaitClose { listener.remove() }
     }
 
+    fun hasDebtTransaction(
+        userId: String,
+        debtId: String,
+        onResult: (Boolean) -> Unit,
+    ) {
+        if (userId.isBlank() || auth.currentUser?.uid != userId || debtId.isBlank()) {
+            onResult(false)
+            return
+        }
+        txCol(userId).document(debtTxId(debtId))
+            .get(Source.SERVER)
+            .addOnSuccessListener { snapshot -> onResult(snapshot.exists()) }
+            .addOnFailureListener { onResult(false) }
+    }
+
     fun saveDebt(
         userId: String,
         debtId: String,
@@ -427,7 +442,7 @@ class ExtraRepository(
         dateIso: String,
         paid: Boolean,
         paidDate: String?,
-        onSuccess: () -> Unit,
+        onSuccess: (updatedLinkedTx: Boolean) -> Unit,
         onFailure: () -> Unit,
     ) {
         val safePerson = person.trim().take(Categories.MAX_DEBT_PERSON_LENGTH)
@@ -440,6 +455,54 @@ class ExtraRepository(
         }
         val path = "users/$userId/debts/$debtId"
         val ref = debtsCol(userId).document(debtId)
+        if (isEdit && paid) {
+            val payload = mutableMapOf<String, Any>(
+                "direction" to direction.code,
+                "person" to safePerson,
+                "amount" to amount,
+                "note" to safeNote,
+                "date" to dateIso,
+                "paid" to true,
+            )
+            if (!paidDate.isNullOrBlank()) {
+                payload["paidDate"] = paidDate
+            } else {
+                payload["paidDate"] = FieldValue.delete()
+            }
+            val txRef = txCol(userId).document(debtTxId(debtId))
+            txRef.get(Source.SERVER)
+                .addOnSuccessListener { existing ->
+                    val hasLinkedTx = existing.exists()
+                    val batch = db.batch()
+                    batch.update(ref, payload)
+                    if (hasLinkedTx) {
+                        val txType = if (direction == DebtDirection.THEY_OWE) TxType.THU else TxType.CHI
+                        val notePrefix = if (direction == DebtDirection.THEY_OWE) "Thu nợ: " else "Trả nợ: "
+                        val safeTxNote = (notePrefix + safePerson).take(Categories.MAX_NOTE_LENGTH)
+                        batch.update(
+                            txRef,
+                            mapOf(
+                                "type" to txType.code,
+                                "amount" to amount,
+                                "signed" to computeSigned(txType, amount),
+                                "note" to safeTxNote,
+                            ),
+                        )
+                    }
+                    batch.commit()
+                        .addOnSuccessListener { onSuccess(hasLinkedTx) }
+                        .addOnFailureListener { e ->
+                            handleFirestoreError(e, OperationType.WRITE, path)
+                            onFailure()
+                        }
+                }
+                .addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.GET, "users/$userId/transactions/${debtTxId(debtId)}")
+                    onFailure()
+                }
+            return
+        }
+
         val task = if (isEdit) {
             val payload = mutableMapOf<String, Any>(
                 "direction" to direction.code,
@@ -468,7 +531,7 @@ class ExtraRepository(
             ref.set(payload)
         }
         task
-            .addOnSuccessListener { onSuccess() }
+            .addOnSuccessListener { onSuccess(false) }
             .addOnFailureListener { e ->
                 handleFirestoreError(e, if (isEdit) OperationType.UPDATE else OperationType.CREATE, path)
                 onFailure()
@@ -478,6 +541,7 @@ class ExtraRepository(
     fun deleteDebt(
         userId: String,
         debtId: String,
+        deleteLinkedTx: Boolean,
         onSuccess: () -> Unit,
         onFailure: () -> Unit,
     ) {
@@ -486,8 +550,16 @@ class ExtraRepository(
             return
         }
         val path = "users/$userId/debts/$debtId"
-        debtsCol(userId).document(debtId)
-            .delete()
+        val debtRef = debtsCol(userId).document(debtId)
+        val task = if (deleteLinkedTx) {
+            val batch = db.batch()
+            batch.delete(debtRef)
+            batch.delete(txCol(userId).document(debtTxId(debtId)))
+            batch.commit()
+        } else {
+            debtRef.delete()
+        }
+        task
             .addOnSuccessListener { onSuccess() }
             .addOnFailureListener { e ->
                 handleFirestoreError(e, OperationType.DELETE, path)

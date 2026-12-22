@@ -816,6 +816,10 @@ class MainViewModel(
 
     // --- Debts Ledger (Prompt 8) ---
 
+    fun checkDebtHasTransaction(debtId: String, onResult: (Boolean) -> Unit) {
+        extraRepository.hasDebtTransaction(currentUserId, debtId, onResult)
+    }
+
     fun saveDebt(
         debtId: String?,
         direction: DebtDirection,
@@ -840,17 +844,28 @@ class MainViewModel(
             dateIso = dateIso,
             paid = paid,
             paidDate = paidDate,
-            onSuccess = { emitText(if (isEdit) "Đã cập nhật khoản nợ" else "Đã lưu khoản nợ") },
+            onSuccess = { updatedLinkedTx ->
+                if (updatedLinkedTx) {
+                    refreshCarry()
+                }
+                emitText(if (isEdit) "Đã cập nhật khoản nợ" else "Đã lưu khoản nợ")
+            },
             onFailure = { emitText("Không lưu được khoản nợ") },
         )
     }
 
-    fun deleteDebt(debtId: String) {
+    fun deleteDebt(debtId: String, deleteLinkedTx: Boolean) {
         emitText("Đã ghi, đang chờ đồng bộ")
         extraRepository.deleteDebt(
             userId = currentUserId,
             debtId = debtId,
-            onSuccess = { emitText("Đã xóa khoản nợ") },
+            deleteLinkedTx = deleteLinkedTx,
+            onSuccess = {
+                if (deleteLinkedTx) {
+                    refreshCarry()
+                }
+                emitText("Đã xóa khoản nợ")
+            },
             onFailure = { emitText("Không xóa được khoản nợ") },
         )
     }

@@ -76,6 +76,7 @@ fun DebtScreen(
     snackbarHostState: SnackbarHostState,
     onClose: () -> Unit,
     onRetry: () -> Unit,
+    onCheckDebtHasTransaction: (String, (Boolean) -> Unit) -> Unit,
     onSaveDebt: (
         debtId: String?,
         direction: DebtDirection,
@@ -86,7 +87,7 @@ fun DebtScreen(
         paid: Boolean,
         paidDate: String?,
     ) -> Unit,
-    onDeleteDebt: (String) -> Unit,
+    onDeleteDebt: (String, Boolean) -> Unit,
     onMarkPaid: (DebtItem, Boolean) -> Unit,
     onUnmarkPaid: (DebtItem) -> Unit,
 ) {
@@ -98,9 +99,25 @@ fun DebtScreen(
     var showFormDialog by rememberSaveable { mutableStateOf(false) }
     var markPaidDebtId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteDebtId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteDebtHasLinkedTx by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val editingDebt = editingDebtId?.let { id -> debts.firstOrNull { it.id == id } }
     val markPaidTarget = markPaidDebtId?.let { id -> debts.firstOrNull { it.id == id } }
     val deleteTarget = deleteDebtId?.let { id -> debts.firstOrNull { it.id == id } }
+
+    fun requestDeleteDebt(debt: DebtItem) {
+        if (debt.paid) {
+            deleteDebtId = debt.id
+            deleteDebtHasLinkedTx = null
+            onCheckDebtHasTransaction(debt.id) { hasTx ->
+                if (deleteDebtId == debt.id) {
+                    deleteDebtHasLinkedTx = hasTx
+                }
+            }
+        } else {
+            deleteDebtId = debt.id
+            deleteDebtHasLinkedTx = false
+        }
+    }
 
     val activeDirection = if (tabIndex == 0) DebtDirection.THEY_OWE else DebtDirection.I_OWE
     val filtered = debts.filter { it.debtDirection == activeDirection }
@@ -204,7 +221,7 @@ fun DebtScreen(
                                     editingDebtId = debt.id
                                     showFormDialog = true
                                 },
-                                onDelete = { deleteDebtId = debt.id },
+                                onDelete = { requestDeleteDebt(debt) },
                                 onTogglePaid = { markPaidDebtId = debt.id },
                             )
                         }
@@ -248,7 +265,7 @@ fun DebtScreen(
                                                     editingDebtId = debt.id
                                                     showFormDialog = true
                                                 },
-                                                onDelete = { deleteDebtId = debt.id },
+                                                onDelete = { requestDeleteDebt(debt) },
                                                 onTogglePaid = { onUnmarkPaid(debt) },
                                             )
                                         }
@@ -358,14 +375,66 @@ fun DebtScreen(
 
     val pendingDelete = deleteTarget
     if (pendingDelete != null) {
-        ConfirmDeleteDialog(
-            title = "Xóa khoản nợ này?",
-            onDismiss = { deleteDebtId = null },
-            onConfirm = {
-                onDeleteDebt(pendingDelete.id)
-                deleteDebtId = null
-            },
-        )
+        when (deleteDebtHasLinkedTx) {
+            true -> AlertDialog(
+                onDismissRequest = {
+                    deleteDebtId = null
+                    deleteDebtHasLinkedTx = null
+                },
+                containerColor = CardSurface,
+                title = {
+                    Text(
+                        text = "Xóa luôn giao dịch thu/chi liên quan?",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                    )
+                },
+                text = {
+                    Text(
+                        text = "${pendingDelete.person} · ${formatMoney(pendingDelete.amount)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onDeleteDebt(pendingDelete.id, true)
+                            deleteDebtId = null
+                            deleteDebtHasLinkedTx = null
+                        },
+                        modifier = Modifier.testTag("debt_delete_both_button"),
+                    ) {
+                        Text(text = "Xóa cả hai", color = ExpenseRed, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            onDeleteDebt(pendingDelete.id, false)
+                            deleteDebtId = null
+                            deleteDebtHasLinkedTx = null
+                        },
+                        modifier = Modifier.testTag("debt_delete_only_button"),
+                    ) {
+                        Text(text = "Chỉ xóa khoản nợ", color = TextPrimary)
+                    }
+                },
+            )
+            false -> ConfirmDeleteDialog(
+                title = "Xóa khoản nợ này?",
+                onDismiss = {
+                    deleteDebtId = null
+                    deleteDebtHasLinkedTx = null
+                },
+                onConfirm = {
+                    onDeleteDebt(pendingDelete.id, false)
+                    deleteDebtId = null
+                    deleteDebtHasLinkedTx = null
+                },
+            )
+            null -> Unit
+        }
     }
 }
 

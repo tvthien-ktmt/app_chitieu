@@ -139,6 +139,38 @@ service cloud.firestore {
              data.createdAt >= 0;
     }
 
+    function isValidGoal(data) {
+      return data.keys().hasAll(['name', 'target', 'saved', 'deadline', 'createdAt']) &&
+             data.keys().hasOnly(['name', 'target', 'saved', 'deadline', 'createdAt']) &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 40 &&
+             data.target is int &&
+             data.target >= 1 &&
+             data.target <= 999999999999 &&
+             data.saved is int &&
+             data.saved >= 0 &&
+             data.saved <= 999999999999 &&
+             data.deadline is string &&
+             (data.deadline == '' || data.deadline.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')) &&
+             data.createdAt is int &&
+             data.createdAt >= 0;
+    }
+
+    function isValidWishlistItem(data) {
+      return data.keys().hasAll(['name', 'price', 'createdAt', 'bought']) &&
+             data.keys().hasOnly(['name', 'price', 'createdAt', 'bought']) &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 60 &&
+             data.price is int &&
+             data.price >= 1 &&
+             data.price <= 999999999999 &&
+             data.createdAt is int &&
+             data.createdAt >= 0 &&
+             data.bought is bool;
+    }
+
     function isValidLimit(data) {
       return data.keys().hasAll(['amount']) &&
              data.keys().hasOnly(['amount']) &&
@@ -155,6 +187,93 @@ service cloud.firestore {
              data.name.size() <= 40;
     }
 
+    function isValidCategoryLimitValue(m, k) {
+      return !(k in m) || (m[k] is int && m[k] >= 1 && m[k] <= 999999999999);
+    }
+
+    function allowedChiKeys(userId) {
+      return existsAfter(/databases/$(database)/documents/users/$(userId)/settings/categories)
+        ? getAfter(/databases/$(database)/documents/users/$(userId)/settings/categories).data.chi
+        : ['Ăn uống', 'Đi lại', 'Nhà trọ', 'Hóa đơn', 'Học tập', 'Mua sắm', 'Giải trí', 'Sức khỏe', 'Khác'];
+    }
+
+    function isValidCategoryLimits(userId, data) {
+      return data.keys().hasAll(['limits']) &&
+             data.keys().hasOnly(['limits']) &&
+             data.limits is map &&
+             data.limits.size() <= 50 &&
+             data.limits.keys().hasOnly(allowedChiKeys(userId)) &&
+             isValidCategoryLimitValue(data.limits, 'Ăn uống') &&
+             isValidCategoryLimitValue(data.limits, 'Đi lại') &&
+             isValidCategoryLimitValue(data.limits, 'Nhà trọ') &&
+             isValidCategoryLimitValue(data.limits, 'Hóa đơn') &&
+             isValidCategoryLimitValue(data.limits, 'Học tập') &&
+             isValidCategoryLimitValue(data.limits, 'Mua sắm') &&
+             isValidCategoryLimitValue(data.limits, 'Giải trí') &&
+             isValidCategoryLimitValue(data.limits, 'Sức khỏe') &&
+             isValidCategoryLimitValue(data.limits, 'Khác');
+    }
+
+    function isValidUserCategories(data) {
+      return data.keys().hasAll(['thu', 'chi', 'hidden']) &&
+             data.keys().hasOnly(['thu', 'chi', 'hidden']) &&
+             data.thu is list &&
+             data.thu.size() >= 3 &&
+             data.thu.size() <= 50 &&
+             data.thu.hasAll(['Tiền đầu tháng', 'Lương', 'Khác']) &&
+             data.chi is list &&
+             data.chi.size() >= 1 &&
+             data.chi.size() <= 50 &&
+             data.chi.hasAll(['Khác']) &&
+             data.hidden is list &&
+             data.hidden.size() <= 100 &&
+             !data.hidden.hasAny(['Khác', 'Lương', 'Tiền đầu tháng', 'Kinh doanh']);
+    }
+
+    function isValidPayday(data) {
+      return data.keys().hasAll(['day']) &&
+             data.keys().hasOnly(['day']) &&
+             data.day is int &&
+             data.day >= 1 &&
+             data.day <= 31;
+    }
+
+    function isValidEmergencyFund(data) {
+      return data.keys().hasAll(['mode', 'goalId', 'manualAmount']) &&
+             data.keys().hasOnly(['mode', 'goalId', 'manualAmount']) &&
+             data.mode in ['GOAL', 'MANUAL'] &&
+             data.goalId is string &&
+             data.goalId.size() <= 128 &&
+             data.manualAmount is int &&
+             data.manualAmount >= 0 &&
+             data.manualAmount <= 999999999999;
+    }
+
+    function isValidStreak(data) {
+      return data.keys().hasAll(['categories', 'bestDays']) &&
+             data.keys().hasOnly(['categories', 'bestDays']) &&
+             data.categories is list &&
+             data.categories.size() <= 50 &&
+             data.bestDays is int &&
+             data.bestDays >= 0 &&
+             data.bestDays <= 100000;
+    }
+
+    function isValidCapitalEntry(data) {
+      return data.keys().hasAll(['type', 'amount', 'date', 'note', 'createdAt']) &&
+             data.keys().hasOnly(['type', 'amount', 'date', 'note', 'createdAt']) &&
+             data.type in ['VON', 'RUT'] &&
+             data.amount is int &&
+             data.amount >= 1 &&
+             data.amount <= 999999999999 &&
+             data.date is string &&
+             data.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$') &&
+             data.note is string &&
+             data.note.size() <= 100 &&
+             data.createdAt is int &&
+             data.createdAt >= 0;
+    }
+
     match /users/{userId}/transactions/{txId} {
       allow get: if isOwner(userId) && isValidId(txId);
       allow list: if isOwner(userId);
@@ -167,6 +286,20 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys()
                          .hasOnly(['type', 'amount', 'signed', 'category', 'note', 'date', 'revenue', 'cost']);
       allow delete: if isOwner(userId) && isValidId(txId);
+    }
+
+    match /users/{userId}/capital/{capId} {
+      allow get: if isOwner(userId) && isValidId(capId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(capId) &&
+                       isValidCapitalEntry(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(capId) &&
+                       isValidCapitalEntry(incoming()) &&
+                       incoming().diff(existing()).affectedKeys()
+                         .hasOnly(['type', 'amount', 'date', 'note']);
+      allow delete: if isOwner(userId) && isValidId(capId);
     }
 
     match /users/{userId}/templates/{tplId} {
@@ -211,6 +344,34 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(debtId);
     }
 
+    match /users/{userId}/goals/{goalId} {
+      allow get: if isOwner(userId) && isValidId(goalId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(goalId) &&
+                       isValidGoal(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(goalId) &&
+                       isValidGoal(incoming()) &&
+                       incoming().diff(existing()).affectedKeys()
+                         .hasOnly(['name', 'target', 'saved', 'deadline']);
+      allow delete: if isOwner(userId) && isValidId(goalId);
+    }
+
+    match /users/{userId}/wishlist/{wishId} {
+      allow get: if isOwner(userId) && isValidId(wishId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(wishId) &&
+                       isValidWishlistItem(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(wishId) &&
+                       isValidWishlistItem(incoming()) &&
+                       incoming().diff(existing()).affectedKeys()
+                         .hasOnly(['name', 'price', 'bought']);
+      allow delete: if isOwner(userId) && isValidId(wishId);
+    }
+
     match /users/{userId}/limits/{monthId} {
       allow get: if isOwner(userId) && isValidMonthId(monthId);
       allow list: if isOwner(userId);
@@ -225,15 +386,48 @@ service cloud.firestore {
     }
 
     match /users/{userId}/settings/{docId} {
-      allow get: if isOwner(userId) && docId == 'profile';
-      allow create: if isOwner(userId) &&
-                       docId == 'profile' &&
-                       isValidProfile(incoming());
-      allow update: if isOwner(userId) &&
-                       docId == 'profile' &&
-                       isValidProfile(incoming()) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['name']);
-      allow delete: if false;
+      allow get: if isOwner(userId) && (
+        docId == 'profile' ||
+        docId == 'categoryLimits' ||
+        docId == 'categories' ||
+        docId == 'payday' ||
+        docId == 'emergencyFund' ||
+        docId == 'streak'
+      );
+      allow create: if isOwner(userId) && (
+        (docId == 'profile' && isValidProfile(incoming())) ||
+        (docId == 'categoryLimits' && isValidCategoryLimits(userId, incoming())) ||
+        (docId == 'categories' && isValidUserCategories(incoming())) ||
+        (docId == 'payday' && isValidPayday(incoming())) ||
+        (docId == 'emergencyFund' && isValidEmergencyFund(incoming())) ||
+        (docId == 'streak' && isValidStreak(incoming()))
+      );
+      allow update: if isOwner(userId) && (
+        (docId == 'profile' &&
+         isValidProfile(incoming()) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['name'])) ||
+        (docId == 'categoryLimits' &&
+         isValidCategoryLimits(userId, incoming()) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['limits'])) ||
+        (docId == 'categories' &&
+         isValidUserCategories(incoming()) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['thu', 'chi', 'hidden'])) ||
+        (docId == 'payday' &&
+         isValidPayday(incoming()) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['day'])) ||
+        (docId == 'emergencyFund' &&
+         isValidEmergencyFund(incoming()) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'goalId', 'manualAmount'])) ||
+        (docId == 'streak' &&
+         isValidStreak(incoming()) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['categories', 'bestDays']))
+      );
+      allow delete: if isOwner(userId) && (
+        docId == 'categoryLimits' ||
+        docId == 'payday' ||
+        docId == 'emergencyFund' ||
+        docId == 'streak'
+      );
     }
   }
 }

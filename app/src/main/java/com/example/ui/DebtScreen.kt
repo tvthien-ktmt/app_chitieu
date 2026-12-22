@@ -50,8 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.logic.dateToIso
+import com.example.logic.displayMoney
 import com.example.logic.formatDateVn
-import com.example.logic.formatMoney
 import com.example.logic.parseMoney
 import com.example.model.Categories
 import com.example.model.DebtDirection
@@ -92,6 +92,7 @@ fun DebtScreen(
     onUnmarkPaid: (DebtItem) -> Unit,
 ) {
     BackHandler(onBack = onClose)
+    val hideAmounts = LocalHideAmounts.current
 
     var tabIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = THEY_OWE, 1 = I_OWE
     var showPaidExpanded by rememberSaveable { mutableStateOf(false) }
@@ -151,7 +152,9 @@ fun DebtScreen(
                     text = "Sổ nợ",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary,
+                    modifier = Modifier.weight(1f),
                 )
+                HideAmountsButton()
             }
         },
         floatingActionButton = {
@@ -316,7 +319,7 @@ fun DebtScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "${pendingMarkPaid.person} · ${formatMoney(pendingMarkPaid.amount)}",
+                        text = "${pendingMarkPaid.person} · ${displayMoney(pendingMarkPaid.amount, hideAmounts)}",
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = TextPrimary,
                     )
@@ -391,7 +394,7 @@ fun DebtScreen(
                 },
                 text = {
                     Text(
-                        text = "${pendingDelete.person} · ${formatMoney(pendingDelete.amount)}",
+                        text = "${pendingDelete.person} · ${displayMoney(pendingDelete.amount, hideAmounts)}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
@@ -445,6 +448,7 @@ private fun DebtRowCard(
     onDelete: () -> Unit,
     onTogglePaid: () -> Unit,
 ) {
+    val hideAmounts = LocalHideAmounts.current
     val accentColor = if (debt.debtDirection == DebtDirection.THEY_OWE) IncomeGreen else ExpenseRed
     SectionCard(modifier = Modifier.testTag("debt_row_${debt.id}")) {
         Row(
@@ -482,9 +486,9 @@ private fun DebtRowCard(
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = formatMoney(debt.amount),
+                text = displayMoney(debt.amount, hideAmounts),
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                color = if (debt.paid) TextSecondary else accentColor,
+                color = if (debt.paid) TextSecondary else if (hideAmounts) TextPrimary else accentColor,
                 maxLines = 1,
                 softWrap = false,
             )

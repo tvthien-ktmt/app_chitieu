@@ -7,11 +7,13 @@ import com.example.logic.formatMonthKey
 import com.example.logic.monthStartIso
 import com.example.logic.nextMonthStartIso
 import com.example.logic.recurringTxId
+import com.example.logic.sanitizeCategoryLimitsWithCustom
 import com.example.model.Categories
 import com.example.model.DebtDirection
 import com.example.model.DebtItem
 import com.example.model.QuickTemplate
 import com.example.model.RecurringItem
+import com.example.model.SavingsGoal
 import com.example.model.Transaction
 import com.example.model.TxType
 import com.google.firebase.Firebase
@@ -39,6 +41,16 @@ data class DebtsSnapshot(
     val isFromCache: Boolean,
 )
 
+data class GoalsSnapshot(
+    val goals: List<SavingsGoal>,
+    val isFromCache: Boolean,
+)
+
+data class CategoryLimitsSnapshot(
+    val limits: Map<String, Long>,
+    val isFromCache: Boolean,
+)
+
 class ExtraRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -48,10 +60,13 @@ class ExtraRepository(
     private fun templatesCol(userId: String) = userDoc(userId).collection("templates")
     private fun recurringCol(userId: String) = userDoc(userId).collection("recurring")
     private fun debtsCol(userId: String) = userDoc(userId).collection("debts")
+    private fun goalsCol(userId: String) = userDoc(userId).collection("goals")
+    private fun categoryLimitsDoc(userId: String) = userDoc(userId).collection("settings").document("categoryLimits")
 
     fun newTemplateId(userId: String): String = templatesCol(userId).document().id
     fun newRecurringId(userId: String): String = recurringCol(userId).document().id
     fun newDebtId(userId: String): String = debtsCol(userId).document().id
+    fun newGoalId(userId: String): String = goalsCol(userId).document().id
 
     // --- Quick Templates (Prompt 3) ---
 
@@ -199,6 +214,37 @@ class ExtraRepository(
                 .whereLessThan("date", nextMonthStartIso(month))
                 .get(Source.SERVER)
                 .await()
+            val items = snap.documents.mapNotNull { doc ->
+                runCatching { doc.toObject(Transaction::class.java) }.getOrNull()
+            }
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (auth.currentUser?.uid == userId) {
+                handleFirestoreError(e, OperationType.LIST, path)
+            }
+            Result.failure(e)
+        }
+    }
+
+    // --- Multi-month One-Shot Search ---
+
+    suspend fun searchTransactionsOnce(
+        userId: String,
+        startDateIso: String?,
+    ): Result<List<Transaction>> {
+        if (userId.isBlank() || auth.currentUser?.uid != userId) {
+            return Result.failure(IllegalStateException("Chưa đăng nhập."))
+        }
+        val path = "users/$userId/transactions"
+        return try {
+            val query = if (startDateIso != null) {
+                txCol(userId).whereGreaterThanOrEqualTo("date", startDateIso)
+            } else {
+                txCol(userId)
+            }
+            val snap = query.get(Source.SERVER).await()
             val items = snap.documents.mapNotNull { doc ->
                 runCatching { doc.toObject(Transaction::class.java) }.getOrNull()
             }
@@ -634,4 +680,190 @@ class ExtraRepository(
                 onFailure()
             }
     }
+
+    // --- Savings Goals ---
+
+    fun observeGoals(userId: String): Flow<GoalsSnapshot> = callbackFlow {
+        if (userId.isBlank() || auth.currentUser?.uid != userId) {
+            close(IllegalStateException("Chưa đăng nhập."))
+            return@callbackFlow
+        }
+        val path = "users/$userId/goals"
+        val listener = goalsCol(userId)
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(error, OperationType.LIST, path)
+                    }
+                    close(error)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    val items = snapshot.documents.mapNotNull { doc ->
+                        runCatching { doc.toObject(SavingsGoal::class.java) }.getOrNull()
+                    }.sortedWith(compareBy<SavingsGoal> { it.createdAt }.thenBy { it.name })
+                    trySend(
+                        GoalsSnapshot(
+                            goals = items,
+                            isFromCache = snapshot.metadata.isFromCache,
+                        )
+                    )
+                }
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun saveGoal(
+        userId: String,
+        goalId: String,
+        isEdit: Boolean,
+        name: String,
+        target: Long,
+        deadline: String,
+        onSuccess: () -> Unit,
+        onFailure: () -> Unit,
+    ) {
+        val safeName = name.trim().take(Categories.MAX_GOAL_NAME_LENGTH)
+        val safeDeadline = deadline.trim()
+        if (userId.isBlank() || auth.currentUser?.uid != userId || goalId.isBlank() ||
+            safeName.isEmpty() || target !in 1..Categories.MAX_AMOUNT
+        ) {
+            onFailure()
+            return
+        }
+        val path = "users/$userId/goals/$goalId"
+        val ref = goalsCol(userId).document(goalId)
+        val task = if (isEdit) {
+            ref.update(
+                mapOf(
+                    "name" to safeName,
+                    "target" to target,
+                    "deadline" to safeDeadline,
+                )
+            )
+        } else {
+            ref.set(
+                mapOf(
+                    "name" to safeName,
+                    "target" to target,
+                    "saved" to 0L,
+                    "deadline" to safeDeadline,
+                    "createdAt" to System.currentTimeMillis(),
+                )
+            )
+        }
+        task
+            .addOnSuccessListener { onSuccess() }
+            .addOnFailureListener { e ->
+                handleFirestoreError(e, if (isEdit) OperationType.UPDATE else OperationType.CREATE, path)
+                onFailure()
+            }
+    }
+
+    fun adjustGoalSaved(
+        userId: String,
+        goalId: String,
+        delta: Long,
+        onSuccess: () -> Unit,
+        onFailure: () -> Unit,
+    ) {
+        if (userId.isBlank() || auth.currentUser?.uid != userId || goalId.isBlank() || delta == 0L) {
+            onFailure()
+            return
+        }
+        val path = "users/$userId/goals/$goalId"
+        goalsCol(userId).document(goalId)
+            .update("saved", FieldValue.increment(delta))
+            .addOnSuccessListener { onSuccess() }
+            .addOnFailureListener { e ->
+                handleFirestoreError(e, OperationType.UPDATE, path)
+                onFailure()
+            }
+    }
+
+    fun deleteGoal(
+        userId: String,
+        goalId: String,
+        onSuccess: () -> Unit,
+        onFailure: () -> Unit,
+    ) {
+        if (userId.isBlank() || auth.currentUser?.uid != userId || goalId.isBlank()) {
+            onFailure()
+            return
+        }
+        val path = "users/$userId/goals/$goalId"
+        goalsCol(userId).document(goalId)
+            .delete()
+            .addOnSuccessListener { onSuccess() }
+            .addOnFailureListener { e ->
+                handleFirestoreError(e, OperationType.DELETE, path)
+                onFailure()
+            }
+    }
+
+    // --- Category Limits (users/{uid}/settings/categoryLimits) ---
+
+    fun observeCategoryLimits(userId: String): Flow<CategoryLimitsSnapshot> = callbackFlow {
+        if (userId.isBlank() || auth.currentUser?.uid != userId) {
+            close(IllegalStateException("Chưa đăng nhập."))
+            return@callbackFlow
+        }
+        val path = "users/$userId/settings/categoryLimits"
+        val listener = categoryLimitsDoc(userId)
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(error, OperationType.GET, path)
+                    }
+                    close(error)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    val rawMap = if (snapshot.exists()) {
+                        snapshot.get("limits") as? Map<*, *>
+                    } else {
+                        null
+                    }
+                    val parsed = buildMap<String, Long> {
+                        rawMap?.forEach { (k, v) ->
+                            val key = k as? String ?: return@forEach
+                            val amount = (v as? Number)?.toLong() ?: return@forEach
+                            if (key.isNotBlank() && key.length <= Categories.MAX_CATEGORY_LENGTH && amount in 1L..Categories.MAX_AMOUNT) {
+                                put(key, amount)
+                            }
+                        }
+                    }
+                    trySend(
+                        CategoryLimitsSnapshot(
+                            limits = parsed,
+                            isFromCache = snapshot.metadata.isFromCache,
+                        )
+                    )
+                }
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun saveCategoryLimits(
+        userId: String,
+        limits: Map<String, Long>,
+        allowedChi: Set<String> = Categories.CHI.toSet(),
+        onSuccess: () -> Unit,
+        onFailure: () -> Unit,
+    ) {
+        if (userId.isBlank() || auth.currentUser?.uid != userId) {
+            onFailure()
+            return
+        }
+        val safeLimits = sanitizeCategoryLimitsWithCustom(limits, allowedChi)
+        val path = "users/$userId/settings/categoryLimits"
+        categoryLimitsDoc(userId)
+            .set(mapOf("limits" to safeLimits))
+            .addOnSuccessListener { onSuccess() }
+            .addOnFailureListener { e ->
+                handleFirestoreError(e, OperationType.WRITE, path)
+                onFailure()
+            }
+    }
 }
+

@@ -1,6 +1,7 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,10 +25,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -49,28 +52,38 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.BusinessFundState
 import com.example.MainUiState
 import com.example.R
-import com.example.logic.computeRevenueCostOutcome
+import com.example.logic.computeWithdrawOverflow
 import com.example.logic.dateToIso
+import com.example.logic.displayMoney
+import com.example.logic.displayOutcomeLabel
+import com.example.logic.displayProfitLossPair
+import com.example.logic.displaySigned
+import com.example.logic.evaluateStrictRevenueCost
 import com.example.logic.formatDateVn
-import com.example.logic.formatMoney
-import com.example.logic.formatSigned
 import com.example.logic.parseMoney
 import com.example.model.Business7DayPoint
+import com.example.model.CapitalEntry
+import com.example.model.CapitalType
 import com.example.model.Categories
-import com.example.model.RevenueCostOutcome
+import com.example.model.StrictRevCostOutcome
 import com.example.model.Transaction
 import com.example.model.TxType
 import com.example.ui.theme.BrandOnPrimary
 import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.BrandPrimaryContainer
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.DividerColor
 import com.example.ui.theme.ExpenseRed
+import com.example.ui.theme.ExpenseRedSoft
 import com.example.ui.theme.IncomeGreen
+import com.example.ui.theme.IncomeGreenSoft
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningOrange
+import com.example.ui.theme.WarningOrangeSoft
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -83,10 +96,13 @@ fun BusinessScreen(
     onNextMonth: () -> Unit,
     onJumpToCurrentMonth: () -> Unit,
     onRetry: () -> Unit,
+    onRetryFund: () -> Unit,
     onRetry7Days: () -> Unit,
     onToggleDate: (String) -> Unit,
     onTransactionClick: (Transaction) -> Unit,
+    onCapitalClick: (CapitalEntry) -> Unit,
     newQuickId: () -> String,
+    newQuickCapitalId: () -> String,
     onQuickSave: (
         txId: String,
         type: TxType,
@@ -96,26 +112,37 @@ fun BusinessScreen(
         revenue: Long?,
         cost: Long?,
     ) -> Unit,
+    onQuickCapitalSave: (
+        capId: String,
+        type: CapitalType,
+        amount: Long,
+        note: String,
+        dateIso: String,
+    ) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hideAmounts = LocalHideAmounts.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var isQuickEntryExpanded by rememberSaveable { mutableStateOf(false) }
-    // 0 = "Doanh thu - Vốn" (default), 1 = "Nhập thẳng lời/lỗ"
-    var modeIndex by rememberSaveable { mutableIntStateOf(0) }
+    // 0 = Lời (default), 1 = Lỗ, 2 = Thêm vốn, 3 = Rút ra
+    var actionIndex by rememberSaveable { mutableIntStateOf(0) }
+    // Optional secondary mode for Lời/Lỗ: false = Nhập thẳng (default), true = Tiền bán được − Tiền hàng
+    var useRevCostMode by rememberSaveable { mutableStateOf(false) }
+
     var revenueDigits by rememberSaveable { mutableStateOf("") }
     var costDigits by rememberSaveable { mutableStateOf("") }
     var revCostError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var choiceIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = Lời, 1 = Lỗ
     var amountDigits by rememberSaveable { mutableStateOf("") }
     var amountError by rememberSaveable { mutableStateOf<String?>(null) }
     var note by rememberSaveable { mutableStateOf("") }
     var dateIso by rememberSaveable { mutableStateOf(dateToIso(LocalDate.now())) }
     var dateManuallyPicked by rememberSaveable { mutableStateOf(false) }
     var pendingDocId by rememberSaveable { mutableStateOf(newQuickId()) }
+    var pendingCapitalId by rememberSaveable { mutableStateOf(newQuickCapitalId()) }
     var isSaveLocked by remember { mutableStateOf(false) }
     var selectedChartDate by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -129,7 +156,21 @@ fun BusinessScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val revCostOutcome = computeRevenueCostOutcome(parseMoney(revenueDigits), parseMoney(costDigits))
+    val isProfitOrLossAction = actionIndex == 0 || actionIndex == 1
+    val revCostOutcome = evaluateStrictRevenueCost(revenueDigits, costDigits)
+    val fundSummary = state.businessFundState.lastSummary
+    val currentFund = fundSummary?.currentFund
+    val parsedAmount = parseMoney(amountDigits)
+    val withdrawOverflow = if (actionIndex == 3) {
+        computeWithdrawOverflow(currentFund, parsedAmount)
+    } else {
+        null
+    }
+
+    val hideMonthProfit = state.isLoadingTransactions ||
+        state.transactionsError != null ||
+        state.isWaitingForNetwork
+    val monthBusiness = state.businessMonthSummary
 
     LazyColumn(
         state = listState,
@@ -140,74 +181,172 @@ fun BusinessScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "month_selector") {
-            MonthSelector(
-                month = state.selectedMonth,
-                onPrevious = onPreviousMonth,
-                onNext = onNextMonth,
-                onTitleClick = onJumpToCurrentMonth,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                MonthSelector(
+                    month = state.selectedMonth,
+                    onPrevious = onPreviousMonth,
+                    onNext = onNextMonth,
+                    onTitleClick = onJumpToCurrentMonth,
+                    modifier = Modifier.weight(1f),
+                )
+                HideAmountsButton()
+            }
         }
 
-        if (state.hasPendingWrites) {
+        if (state.hasPendingWrites || state.capitalHasPendingWrites) {
             item(key = "pending_banner") {
                 PendingWritesBanner()
             }
         }
 
-        item(key = "net_profit_card") {
-            val summary = state.summary
-            val hideNetValue = state.isLoadingTransactions ||
-                state.transactionsError != null ||
-                state.isWaitingForNetwork
-            val netColor = when {
-                hideNetValue -> TextPrimary
-                summary.laiRong > 0 -> IncomeGreen
-                summary.laiRong < 0 -> ExpenseRed
+        // Hero card: all-time business fund = VON - RUT + LAI - LO
+        item(key = "business_fund_hero") {
+            val isFundError = state.businessFundState is BusinessFundState.Error && fundSummary == null
+            val fundColor = when {
+                fundSummary == null || hideAmounts -> TextPrimary
+                fundSummary.currentFund < 0L -> ExpenseRed
+                fundSummary.currentFund > 0L -> BrandPrimary
                 else -> TextPrimary
             }
-            SectionCard(modifier = Modifier.testTag("business_summary_card")) {
+            SectionCard(modifier = Modifier.testTag("business_fund_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Tiền kinh doanh đang có",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = TextSecondary,
+                    )
+                    if (isFundError) {
+                        TextButton(
+                            onClick = onRetryFund,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("Thử lại", color = BrandPrimary)
+                        }
+                    }
+                }
                 Text(
-                    text = "Lãi ròng tháng",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (hideNetValue) "—" else formatSigned(summary.laiRong),
+                    text = if (fundSummary == null) "—" else displayMoney(fundSummary.currentFund, hideAmounts),
                     style = MaterialTheme.typography.displaySmall,
-                    color = netColor,
+                    color = fundColor,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("business_net_amount"),
+                    modifier = Modifier.testTag("business_fund_amount"),
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (hideNetValue) {
-                        "Lời — · Lỗ —"
-                    } else {
-                        "Lời ${formatMoney(summary.loi)} · Lỗ ${formatMoney(summary.lo)}"
+                    text = when {
+                        fundSummary == null && state.businessFundState is BusinessFundState.Error ->
+                            "Chưa tải được quỹ. Kiểm tra mạng."
+                        fundSummary == null -> "Đang tính toán toàn thời gian…"
+                        fundSummary.currentFund < 0L ->
+                            "Quỹ đang âm — tiền rút/lỗ vượt vốn + lời."
+                        else -> "Tách riêng khỏi tiền cá nhân (Vốn − Rút + Lời − Lỗ)"
                     },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (fundSummary != null && fundSummary.currentFund < 0L && !hideAmounts) {
+                        ExpenseRed
+                    } else {
+                        TextSecondary
+                    },
                 )
             }
         }
 
-        item(key = "chart_7_days") {
-            Business7DayChartCard(
-                points = state.business7DayPoints,
-                isLoading = state.isLoadingBusiness7Days,
-                isWaitingForNetwork = state.isBusiness7DaysWaitingForNetwork,
-                errorMessage = state.business7DaysError,
-                selectedDateIso = selectedChartDate,
-                onSelectDate = { date ->
-                    selectedChartDate = if (selectedChartDate == date) null else date
-                },
-                onRetry = onRetry7Days,
-            )
+        // Two side-by-side metric cards: total capital (all-time) & net profit/loss (selected month)
+        item(key = "business_metrics_row") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SectionCard(
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("business_total_capital_card"),
+                ) {
+                    Text(
+                        text = "Tổng vốn đã bỏ",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (fundSummary == null) "—" else displayMoney(fundSummary.netCapital, hideAmounts),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = when {
+                            fundSummary == null || hideAmounts -> TextPrimary
+                            fundSummary.netCapital < 0L -> WarningOrange
+                            else -> TextPrimary
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Vốn − Rút (tất cả)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                SectionCard(
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("business_summary_card"),
+                ) {
+                    Text(
+                        text = "Lời ròng tháng này",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val netColor = when {
+                        hideMonthProfit || hideAmounts -> TextPrimary
+                        monthBusiness.laiRong > 0 -> IncomeGreen
+                        monthBusiness.laiRong < 0 -> ExpenseRed
+                        else -> TextPrimary
+                    }
+                    Text(
+                        text = if (hideMonthProfit) "—" else displaySigned(monthBusiness.laiRong, hideAmounts),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = netColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("business_net_amount"),
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (hideMonthProfit) {
+                            "Lời — · Lỗ —"
+                        } else {
+                            displayProfitLossPair(monthBusiness.loi, monthBusiness.lo, hideAmounts)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
+        // Quick entry card with 4 buttons: Lời (default), Lỗ, Thêm vốn, Rút ra
         item(key = "quick_entry_card") {
             if (!isQuickEntryExpanded) {
                 Button(
@@ -223,7 +362,7 @@ fun BusinessScreen(
                         .testTag("business_expand_quick_entry"),
                 ) {
                     Text(
-                        text = "+ Ghi lời/lỗ",
+                        text = "+ Ghi nhanh kinh doanh",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     )
                 }
@@ -243,37 +382,111 @@ fun BusinessScreen(
                             onClick = { isQuickEntryExpanded = false },
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text(
-                                text = "Thu gọn",
-                                color = TextSecondary,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
+                            Text("Thu gọn", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    SegmentedChoiceRow(
-                        options = listOf(
-                            "Doanh thu - Vốn" to BrandPrimary,
-                            "Nhập thẳng lời/lỗ" to BrandPrimary,
-                        ),
-                        selectedIndex = modeIndex,
-                        onSelect = {
-                            modeIndex = it
-                            revCostError = null
-                            amountError = null
-                        },
-                        testTagPrefix = "business_mode",
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
 
-                    if (modeIndex == 0) {
+                    // 2x2 grid of 4 tactile action buttons
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BusinessActionButton(
+                                label = "Lời",
+                                selected = actionIndex == 0 && !useRevCostMode,
+                                accentColor = IncomeGreen,
+                                containerColor = IncomeGreenSoft,
+                                onClick = {
+                                    actionIndex = 0
+                                    useRevCostMode = false
+                                    revCostError = null
+                                    amountError = null
+                                },
+                                modifier = Modifier.weight(1f).testTag("business_action_lai"),
+                            )
+                            BusinessActionButton(
+                                label = "Lỗ",
+                                selected = actionIndex == 1 && !useRevCostMode,
+                                accentColor = ExpenseRed,
+                                containerColor = ExpenseRedSoft,
+                                onClick = {
+                                    actionIndex = 1
+                                    useRevCostMode = false
+                                    revCostError = null
+                                    amountError = null
+                                },
+                                modifier = Modifier.weight(1f).testTag("business_action_lo"),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BusinessActionButton(
+                                label = "Thêm vốn",
+                                selected = actionIndex == 2,
+                                accentColor = BrandPrimary,
+                                containerColor = BrandPrimaryContainer,
+                                onClick = {
+                                    actionIndex = 2
+                                    useRevCostMode = false
+                                    revCostError = null
+                                    amountError = null
+                                },
+                                modifier = Modifier.weight(1f).testTag("business_action_von"),
+                            )
+                            BusinessActionButton(
+                                label = "Rút ra",
+                                selected = actionIndex == 3,
+                                accentColor = WarningOrange,
+                                containerColor = WarningOrangeSoft,
+                                onClick = {
+                                    actionIndex = 3
+                                    useRevCostMode = false
+                                    revCostError = null
+                                    amountError = null
+                                },
+                                modifier = Modifier.weight(1f).testTag("business_action_rut"),
+                            )
+                        }
+                    }
+
+                    if (isProfitOrLossAction) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextButton(
+                            onClick = {
+                                useRevCostMode = !useRevCostMode
+                                revCostError = null
+                                amountError = null
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("business_toggle_rev_cost"),
+                        ) {
+                            Text(
+                                text = if (useRevCostMode) {
+                                    "← Quay lại nhập thẳng tiền lời/lỗ"
+                                } else {
+                                    "Tính từ Tiền bán được − Tiền hàng"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = BrandPrimary,
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    if (isProfitOrLossAction && useRevCostMode) {
                         MoneyTextField(
                             digitsValue = revenueDigits,
                             onDigitsChange = {
                                 revenueDigits = it
                                 revCostError = null
                             },
-                            label = "Doanh thu",
+                            label = "Tiền bán được",
                             testTag = "business_revenue_input",
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -283,30 +496,34 @@ fun BusinessScreen(
                                 costDigits = it
                                 revCostError = null
                             },
-                            label = "Vốn",
+                            label = "Tiền hàng",
                             testTag = "business_cost_input",
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         when (revCostOutcome) {
-                            is RevenueCostOutcome.Profit -> Text(
-                                text = "Lời ${formatMoney(revCostOutcome.amount)}",
+                            is StrictRevCostOutcome.Profit -> Text(
+                                text = displayOutcomeLabel(true, revCostOutcome.amount, hideAmounts),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = IncomeGreen,
+                                color = if (hideAmounts) TextPrimary else IncomeGreen,
                                 modifier = Modifier.testTag("business_rev_cost_preview"),
                             )
-                            is RevenueCostOutcome.Loss -> Text(
-                                text = "Lỗ ${formatMoney(revCostOutcome.amount)}",
+                            is StrictRevCostOutcome.Loss -> Text(
+                                text = displayOutcomeLabel(false, revCostOutcome.amount, hideAmounts),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = ExpenseRed,
+                                color = if (hideAmounts) TextPrimary else ExpenseRed,
                                 modifier = Modifier.testTag("business_rev_cost_preview"),
                             )
-                            RevenueCostOutcome.BreakEven -> Text(
-                                text = "Hòa vốn, không có gì để ghi",
+                            StrictRevCostOutcome.BreakEven -> Text(
+                                text = "Hòa vốn, không có lãi/lỗ để ghi",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = WarningOrange,
                                 modifier = Modifier.testTag("business_rev_cost_preview"),
                             )
-                            RevenueCostOutcome.BothZero -> Unit
+                            StrictRevCostOutcome.MissingFields -> Text(
+                                text = "Bắt buộc nhập đủ cả Tiền bán được và Tiền hàng.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
                         }
                         if (revCostError != null) {
                             Spacer(modifier = Modifier.height(4.dp))
@@ -317,26 +534,35 @@ fun BusinessScreen(
                             )
                         }
                     } else {
-                        SegmentedChoiceRow(
-                            options = listOf(
-                                "Lời" to IncomeGreen,
-                                "Lỗ" to ExpenseRed,
-                            ),
-                            selectedIndex = choiceIndex,
-                            onSelect = { choiceIndex = it },
-                            testTagPrefix = "business_type",
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        val amountLabel = when (actionIndex) {
+                            0 -> "Số tiền lời"
+                            1 -> "Số tiền lỗ"
+                            2 -> "Số tiền vốn thêm"
+                            else -> "Số tiền rút ra"
+                        }
                         MoneyTextField(
                             digitsValue = amountDigits,
                             onDigitsChange = {
                                 amountDigits = it
                                 amountError = null
                             },
-                            label = "Số tiền",
+                            label = amountLabel,
                             errorText = amountError,
                             testTag = "business_amount_input",
                         )
+                        if (withdrawOverflow != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (hideAmounts) {
+                                    "Cảnh báo: rút vượt quỹ, tiền kinh doanh sẽ âm."
+                                } else {
+                                    "Cảnh báo: quỹ kinh doanh sẽ âm ${displayMoney(-withdrawOverflow, false)}."
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = WarningOrange,
+                                modifier = Modifier.testTag("business_withdraw_warning"),
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -376,61 +602,76 @@ fun BusinessScreen(
                         enabled = !isSaveLocked,
                         onClick = {
                             if (isSaveLocked) return@Button
-                            val idToUse = pendingDocId
-                            if (modeIndex == 0) {
-                                when (revCostOutcome) {
-                                    RevenueCostOutcome.BothZero -> {
-                                        revCostError = "Nhập doanh thu hoặc vốn lớn hơn 0"
+                            when {
+                                isProfitOrLossAction && useRevCostMode -> {
+                                    val idToUse = pendingDocId
+                                    when (revCostOutcome) {
+                                        StrictRevCostOutcome.MissingFields -> {
+                                            revCostError = "Bắt buộc nhập đủ cả Tiền bán được và Tiền hàng lớn hơn 0"
+                                            return@Button
+                                        }
+                                        StrictRevCostOutcome.BreakEven -> {
+                                            revCostError = "Hòa vốn, không có lãi/lỗ để ghi"
+                                            return@Button
+                                        }
+                                        is StrictRevCostOutcome.Profit -> {
+                                            isSaveLocked = true
+                                            onQuickSave(
+                                                idToUse,
+                                                TxType.LAI,
+                                                revCostOutcome.amount,
+                                                note,
+                                                dateIso,
+                                                revCostOutcome.revenue,
+                                                revCostOutcome.cost,
+                                            )
+                                        }
+                                        is StrictRevCostOutcome.Loss -> {
+                                            isSaveLocked = true
+                                            onQuickSave(
+                                                idToUse,
+                                                TxType.LO,
+                                                revCostOutcome.amount,
+                                                note,
+                                                dateIso,
+                                                revCostOutcome.revenue,
+                                                revCostOutcome.cost,
+                                            )
+                                        }
+                                    }
+                                    revenueDigits = ""
+                                    costDigits = ""
+                                    revCostError = null
+                                    pendingDocId = newQuickId()
+                                }
+                                isProfitOrLossAction -> {
+                                    if (parsedAmount <= 0L) {
+                                        amountError = "Nhập số tiền lớn hơn 0"
                                         return@Button
                                     }
-                                    RevenueCostOutcome.BreakEven -> {
-                                        revCostError = "Hòa vốn, không có gì để ghi"
+                                    isSaveLocked = true
+                                    val type = if (actionIndex == 0) TxType.LAI else TxType.LO
+                                    onQuickSave(pendingDocId, type, parsedAmount, note, dateIso, null, null)
+                                    amountDigits = ""
+                                    amountError = null
+                                    pendingDocId = newQuickId()
+                                }
+                                else -> {
+                                    if (parsedAmount <= 0L) {
+                                        amountError = "Nhập số tiền lớn hơn 0"
                                         return@Button
                                     }
-                                    is RevenueCostOutcome.Profit -> {
-                                        isSaveLocked = true
-                                        onQuickSave(
-                                            idToUse,
-                                            TxType.LAI,
-                                            revCostOutcome.amount,
-                                            note,
-                                            dateIso,
-                                            revCostOutcome.revenue,
-                                            revCostOutcome.cost,
-                                        )
-                                    }
-                                    is RevenueCostOutcome.Loss -> {
-                                        isSaveLocked = true
-                                        onQuickSave(
-                                            idToUse,
-                                            TxType.LO,
-                                            revCostOutcome.amount,
-                                            note,
-                                            dateIso,
-                                            revCostOutcome.revenue,
-                                            revCostOutcome.cost,
-                                        )
-                                    }
+                                    isSaveLocked = true
+                                    val capType = if (actionIndex == 2) CapitalType.VON else CapitalType.RUT
+                                    onQuickCapitalSave(pendingCapitalId, capType, parsedAmount, note, dateIso)
+                                    amountDigits = ""
+                                    amountError = null
+                                    pendingCapitalId = newQuickCapitalId()
                                 }
-                                revenueDigits = ""
-                                costDigits = ""
-                                revCostError = null
-                            } else {
-                                val parsed = parseMoney(amountDigits)
-                                if (parsed <= 0L) {
-                                    amountError = "Nhập số tiền lớn hơn 0"
-                                    return@Button
-                                }
-                                isSaveLocked = true
-                                val type = if (choiceIndex == 0) TxType.LAI else TxType.LO
-                                onQuickSave(idToUse, type, parsed, note, dateIso, null, null)
-                                amountDigits = ""
-                                amountError = null
                             }
                             note = ""
                             dateManuallyPicked = false
                             dateIso = dateToIso(LocalDate.now())
-                            pendingDocId = newQuickId()
                             scope.launch {
                                 delay(1000L)
                                 isSaveLocked = false
@@ -457,30 +698,45 @@ fun BusinessScreen(
             }
         }
 
+        item(key = "chart_7_days") {
+            Business7DayChartCard(
+                points = state.business7DayPoints,
+                isLoading = state.isLoadingBusiness7Days,
+                isWaitingForNetwork = state.isBusiness7DaysWaitingForNetwork,
+                errorMessage = state.business7DaysError,
+                selectedDateIso = selectedChartDate,
+                onSelectDate = { date ->
+                    selectedChartDate = if (selectedChartDate == date) null else date
+                },
+                onRetry = onRetry7Days,
+            )
+        }
+
         item(key = "reminder") {
             Text(
-                text = "Dùng \"Doanh thu - Vốn\" để tự tính lãi/lỗ, hoặc \"Nhập thẳng lời/lỗ\" sau khi đã trừ vốn. Đừng ghi lại ở Thu/Chi.",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "Quỹ kinh doanh độc lập với tiền cá nhân. Thêm vốn hay rút ra không tạo THU/CHI và không tính vào lời/lỗ.",
+                style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
 
         when {
-            state.transactionsError != null -> {
+            state.transactionsError != null || state.capitalError != null -> {
                 item(key = "error") {
                     ErrorStateView(
-                        message = state.transactionsError,
+                        message = state.transactionsError ?: state.capitalError ?: "Không tải được dữ liệu.",
                         onRetry = onRetry,
                     )
                 }
             }
-            state.isLoadingTransactions -> {
+            state.isLoadingTransactions || state.isLoadingCapital -> {
                 item(key = "loading") {
                     LoadingStateView()
                 }
             }
-            state.isWaitingForNetwork -> {
+            (state.isWaitingForNetwork && state.isCapitalWaitingForNetwork) &&
+                state.businessTimelineGroups.isEmpty() -> {
                 item(key = "waiting_network") {
                     ErrorStateView(
                         message = "Đang chờ kết nối mạng…",
@@ -488,20 +744,21 @@ fun BusinessScreen(
                     )
                 }
             }
-            state.businessGroups.isEmpty() -> {
+            state.businessTimelineGroups.isEmpty() -> {
                 item(key = "empty") {
-                    EmptyMessageCard(message = "Chưa có ghi chép kinh doanh trong tháng.")
+                    EmptyMessageCard(message = "Chưa có ghi chép lời/lỗ hoặc vốn trong tháng.")
                 }
             }
             else -> {
                 items(
-                    items = state.businessGroups,
+                    items = state.businessTimelineGroups,
                     key = { group -> group.date },
                 ) { group ->
                     val expanded = state.businessExpandedDates.contains(group.date)
                     val netColor = when {
-                        group.net > 0 -> IncomeGreen
-                        group.net < 0 -> ExpenseRed
+                        hideAmounts -> TextPrimary
+                        group.netProfitLoss > 0 -> IncomeGreen
+                        group.netProfitLoss < 0 -> ExpenseRed
                         else -> TextPrimary
                     }
                     SectionCard(
@@ -524,8 +781,22 @@ fun BusinessScreen(
                                     maxLines = 1,
                                     softWrap = false,
                                 )
+                                val subtitle = buildString {
+                                    if (group.profit > 0L || group.loss > 0L) {
+                                        append(displayProfitLossPair(group.profit, group.loss, hideAmounts))
+                                    }
+                                    if (group.hasCapitalMovement) {
+                                        if (isNotEmpty()) append(" · ")
+                                        val capText = if (hideAmounts) {
+                                            "Vốn ••••"
+                                        } else {
+                                            "Vốn ${displaySigned(group.netCapitalDelta, false)}"
+                                        }
+                                        append(capText)
+                                    }
+                                }
                                 Text(
-                                    text = "Lời ${formatMoney(group.profit)} · Lỗ ${formatMoney(group.loss)}",
+                                    text = subtitle,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                     maxLines = 1,
@@ -533,15 +804,32 @@ fun BusinessScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = formatSigned(group.net),
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = netColor,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            if (group.profit > 0L || group.loss > 0L) {
+                                Text(
+                                    text = displaySigned(group.netProfitLoss, hideAmounts),
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = netColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            } else {
+                                Text(
+                                    text = if (hideAmounts) "••••" else displaySigned(group.netCapitalDelta, false),
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = when {
+                                        hideAmounts -> TextPrimary
+                                        group.netCapitalDelta > 0 -> BrandPrimary
+                                        group.netCapitalDelta < 0 -> WarningOrange
+                                        else -> TextSecondary
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                             Spacer(modifier = Modifier.width(4.dp))
                             Icon(
                                 painter = painterResource(
@@ -554,15 +842,13 @@ fun BusinessScreen(
 
                         AnimatedVisibility(visible = expanded) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                group.items.forEach { tx ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                group.items.forEach { item ->
                                     HorizontalDivider(color = DividerColor)
-                                    TransactionRow(
-                                        tx = tx,
-                                        onClick = { onTransactionClick(tx) },
-                                        showDate = false,
-                                        verticalPaddingDp = 6,
-                                        modifier = Modifier.testTag("business_tx_${tx.id}"),
+                                    BusinessTimelineRow(
+                                        item = item,
+                                        onTransactionClick = onTransactionClick,
+                                        onCapitalClick = onCapitalClick,
                                     )
                                 }
                             }
@@ -570,6 +856,42 @@ fun BusinessScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BusinessActionButton(
+    label: String,
+    selected: Boolean,
+    accentColor: Color,
+    containerColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) containerColor else CardSurface,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) accentColor else DividerColor,
+        ),
+        modifier = modifier.heightIn(min = 48.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                ),
+                color = if (selected) accentColor else TextPrimary,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
@@ -586,28 +908,21 @@ private fun Business7DayChartCard(
 ) {
     SectionCard(modifier = Modifier.testTag("business_7day_chart_card")) {
         Text(
-            text = "7 ngày gần nhất",
+            text = "Lời/lỗ 7 ngày gần nhất",
             style = MaterialTheme.typography.titleMedium,
             color = TextPrimary,
         )
         Spacer(modifier = Modifier.height(10.dp))
 
         when {
-            errorMessage != null -> {
+            errorMessage != null || isWaitingForNetwork -> {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "—",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = TextSecondary,
-                    )
-                    TextButton(
-                        onClick = onRetry,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
+                    Text(text = "—", style = MaterialTheme.typography.bodyLarge, color = TextSecondary)
+                    TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text(text = "Thử lại", color = BrandPrimary)
                     }
                 }
@@ -618,29 +933,8 @@ private fun Business7DayChartCard(
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextSecondary,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
                 )
-            }
-            isWaitingForNetwork -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "—",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = TextSecondary,
-                    )
-                    TextButton(
-                        onClick = onRetry,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(text = "Thử lại", color = BrandPrimary)
-                    }
-                }
             }
             points.none { it.hasData } -> {
                 Text(
@@ -651,16 +945,18 @@ private fun Business7DayChartCard(
                 )
             }
             else -> {
+                val hideAmounts = LocalHideAmounts.current
                 val maxAbs = points.maxOfOrNull { abs(it.net) }?.coerceAtLeast(1L) ?: 1L
                 val selectedPoint = points.firstOrNull { it.dateIso == selectedDateIso }
                 if (selectedPoint != null && selectedPoint.hasData) {
                     val color = when {
+                        hideAmounts -> TextPrimary
                         selectedPoint.net > 0 -> IncomeGreen
                         selectedPoint.net < 0 -> ExpenseRed
                         else -> TextPrimary
                     }
                     Text(
-                        text = "${formatDateVn(selectedPoint.dateIso)}: ${formatSigned(selectedPoint.net)}",
+                        text = "${formatDateVn(selectedPoint.dateIso)}: ${displaySigned(selectedPoint.net, hideAmounts)}",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = color,
                         modifier = Modifier
@@ -695,14 +991,11 @@ private fun Business7DayChartCard(
                                 .testTag("business_bar_${point.dateIso}"),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            // Upper half (profit)
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(halfBarMaxHeight),
+                                modifier = Modifier.fillMaxWidth().height(halfBarMaxHeight),
                                 contentAlignment = Alignment.BottomCenter,
                             ) {
-                                if (point.hasData && point.net > 0L) {
+                                if (!hideAmounts && point.hasData && point.net > 0L) {
                                     Box(
                                         modifier = Modifier
                                             .width(20.dp)
@@ -710,23 +1003,24 @@ private fun Business7DayChartCard(
                                             .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
                                             .background(IncomeGreen),
                                     )
+                                } else if (hideAmounts && point.hasData) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(20.dp)
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                            .background(DividerColor),
+                                    )
                                 }
                             }
-                            // Zero baseline
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(DividerColor),
+                                modifier = Modifier.fillMaxWidth().height(1.dp).background(DividerColor),
                             )
-                            // Lower half (loss)
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(halfBarMaxHeight),
+                                modifier = Modifier.fillMaxWidth().height(halfBarMaxHeight),
                                 contentAlignment = Alignment.TopCenter,
                             ) {
-                                if (point.hasData && point.net < 0L) {
+                                if (!hideAmounts && point.hasData && point.net < 0L) {
                                     Box(
                                         modifier = Modifier
                                             .width(20.dp)

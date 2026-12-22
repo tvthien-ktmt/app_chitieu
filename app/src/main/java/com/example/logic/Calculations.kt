@@ -27,21 +27,16 @@ fun computeMonthlySummary(
 ): MonthlySummary {
     var thu = 0L
     var chi = 0L
-    var loi = 0L
-    var lo = 0L
     for (tx in transactions) {
         when (tx.txType) {
             TxType.THU -> thu += tx.amount
             TxType.CHI -> chi += tx.amount
-            TxType.LAI -> loi += tx.amount
-            TxType.LO -> lo += tx.amount
+            else -> Unit
         }
     }
     return MonthlySummary(
         thu = thu,
         chi = chi,
-        loi = loi,
-        lo = lo,
         carry = carry,
     )
 }
@@ -70,11 +65,11 @@ fun filterTransactions(
 ): List<Transaction> {
     val trimmed = query.trim().lowercase()
     return transactions.filter { tx ->
+        if (tx.txType.isBusiness) return@filter false
         val matchesFilter = when (filter) {
             HistoryFilter.ALL -> true
             HistoryFilter.THU -> tx.txType == TxType.THU
             HistoryFilter.CHI -> tx.txType == TxType.CHI
-            HistoryFilter.BUSINESS -> tx.txType.isBusiness
         }
         val matchesQuery = if (trimmed.isEmpty()) {
             true
@@ -86,7 +81,7 @@ fun filterTransactions(
 }
 
 fun groupTransactionsByDate(transactions: List<Transaction>): List<DailyGroup> {
-    return sortTransactionsNewestFirst(transactions)
+    return sortTransactionsNewestFirst(filterPersonalTransactions(transactions))
         .groupBy { it.date }
         .entries
         .sortedByDescending { it.key }

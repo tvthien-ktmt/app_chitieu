@@ -14,9 +14,41 @@ import java.util.Locale
 
 private val VN = Locale.forLanguageTag("vi-VN")
 
+const val MASKED_MONEY = "•••• ₫"
+const val MASKED_PERCENT = "••%"
+
 fun formatMoney(v: Long): String = NumberFormat.getIntegerInstance(VN).format(v) + " ₫"
 
 fun formatSigned(v: Long): String = if (v > 0) "+" + formatMoney(v) else formatMoney(v)
+
+fun displayMoney(v: Long, hide: Boolean): String = if (hide) MASKED_MONEY else formatMoney(v)
+
+fun displaySigned(v: Long, hide: Boolean): String = if (hide) MASKED_MONEY else formatSigned(v)
+
+fun displayNegativeMoney(v: Long, hide: Boolean): String = when {
+    hide -> MASKED_MONEY
+    v > 0L -> "-" + formatMoney(v)
+    else -> formatMoney(0L)
+}
+
+fun displayPercent(percent: Int, hide: Boolean): String = if (hide) MASKED_PERCENT else "$percent%"
+
+fun displayProfitLossPair(profit: Long, loss: Long, hide: Boolean): String =
+    if (hide) MASKED_MONEY else "Lời ${formatMoney(profit)} · Lỗ ${formatMoney(loss)}"
+
+fun displayOutcomeLabel(isProfit: Boolean, amount: Long, hide: Boolean): String =
+    if (hide) MASKED_MONEY else "${if (isProfit) "Lời" else "Lỗ"} ${formatMoney(amount)}"
+
+fun displayComparisonDelta(currentAmount: Long, previousAmount: Long, hide: Boolean): String {
+    if (hide) return MASKED_MONEY
+    val diff = currentAmount - previousAmount
+    return when {
+        previousAmount == 0L && currentAmount > 0L -> "mới"
+        diff > 0L -> "tăng ${formatMoney(diff)}"
+        diff < 0L -> "giảm ${formatMoney(-diff)}"
+        else -> "không đổi"
+    }
+}
 
 fun parseMoney(s: String): Long = s.filter { it.isDigit() }.take(12).toLongOrNull() ?: 0L
 

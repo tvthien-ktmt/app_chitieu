@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">Ví Nhỏ</string>
+    <string name="shortcut_add_chi_short">Ghi chi</string>
+    <string name="shortcut_add_chi_long">Ghi khoản chi</string>
+    <string name="shortcut_add_thu_short">Ghi thu</string>
+    <string name="shortcut_add_thu_long">Ghi khoản thu</string>
+    <string name="widget_description">Xem tổng chi hôm nay và thêm nhanh khoản chi</string>
+    <string name="widget_today_chi_placeholder">Hôm nay đã chi: —</string>
+    <string name="widget_add_chi_cd">Thêm khoản chi</string>
 </resources>

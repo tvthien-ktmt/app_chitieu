@@ -188,6 +188,7 @@ class MoneyRepository(
         val path = "users/$userId/transactions"
         return try {
             val aggregateSnapshot = transactionsCol(userId)
+                .whereIn("type", listOf(TxType.THU.code, TxType.CHI.code))
                 .whereLessThan("date", startIso)
                 .aggregate(AggregateField.sum("signed"))
                 .get(AggregateSource.SERVER)

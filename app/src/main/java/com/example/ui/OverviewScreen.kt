@@ -46,11 +46,21 @@ import androidx.compose.ui.unit.dp
 import com.example.CarryState
 import com.example.MainUiState
 import com.example.R
+import com.example.logic.MASKED_MONEY
+import com.example.logic.computeLimitStatus
+import com.example.logic.displayComparisonDelta
+import com.example.logic.displayMoney
+import com.example.logic.displayNegativeMoney
+import com.example.logic.displayPercent
+import com.example.logic.displaySigned
 import com.example.logic.effectiveDueDay
-import com.example.logic.formatMoney
-import com.example.logic.formatSigned
+import com.example.logic.formatMonthsCovered
 import com.example.model.Categories
+import com.example.model.EmergencyFundConfig
+import com.example.model.EmergencyFundMode
+import com.example.model.EmergencyFundTone
 import com.example.model.LimitTone
+import com.example.model.PaydayTone
 import com.example.model.QuickTemplate
 import com.example.model.RecurringItem
 import com.example.model.Transaction
@@ -65,6 +75,8 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TrackColor
 import com.example.ui.theme.WarningOrange
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.YearMonth
@@ -85,12 +97,20 @@ fun OverviewScreen(
     onConfirmRecurring: (RecurringItem, Long) -> Unit,
     onSkipRecurring: (RecurringItem) -> Unit,
     onOpenDebtScreen: () -> Unit,
+    onOpenGoalsScreen: () -> Unit,
+    onOpenSummaryScreen: () -> Unit,
+    onOpenWishlistScreen: () -> Unit,
+    onSaveEmergencyFund: (EmergencyFundConfig) -> Unit,
+    onRetryEmergencySpend: () -> Unit,
+    onRetryStreak: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hideAmounts = LocalHideAmounts.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val lockedTemplateIds = remember { mutableStateMapOf<String, Boolean>() }
     var showAddTemplateDialog by rememberSaveable { mutableStateOf(false) }
+    var showEmergencyDialog by rememberSaveable { mutableStateOf(false) }
     var confirmRecurringId by rememberSaveable { mutableStateOf<String?>(null) }
     val confirmRecurringTarget = confirmRecurringId?.let { id ->
         state.dueRecurringItems.firstOrNull { it.id == id }
@@ -105,12 +125,20 @@ fun OverviewScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "month_selector") {
-            MonthSelector(
-                month = state.selectedMonth,
-                onPrevious = onPreviousMonth,
-                onNext = onNextMonth,
-                onTitleClick = onJumpToCurrentMonth,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                MonthSelector(
+                    month = state.selectedMonth,
+                    onPrevious = onPreviousMonth,
+                    onNext = onNextMonth,
+                    onTitleClick = onJumpToCurrentMonth,
+                    modifier = Modifier.weight(1f),
+                )
+                HideAmountsButton()
+            }
         }
 
         if (state.hasPendingWrites) {
@@ -149,9 +177,9 @@ fun OverviewScreen(
                             },
                             label = {
                                 Text(
-                                    text = "${tpl.name} · ${formatMoney(tpl.amount)}",
+                                    text = "${tpl.name} · ${displayMoney(tpl.amount, hideAmounts)}",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = if (tpl.txType == TxType.THU) IncomeGreen else TextPrimary,
+                                    color = if (!hideAmounts && tpl.txType == TxType.THU) IncomeGreen else TextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -225,7 +253,7 @@ fun OverviewScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${formatMoney(rec.amount)} · Ngày $dueDay",
+                                text = "${displayMoney(rec.amount, hideAmounts)} · Ngày $dueDay",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
@@ -281,24 +309,25 @@ fun OverviewScreen(
                 item(key = "balance_card") {
                     val balance = state.summary.balance
                     val balanceText = when {
-                        balance != null -> formatMoney(balance)
+                        balance != null -> displayMoney(balance, hideAmounts)
                         state.carryState is CarryState.Loading -> "…"
                         else -> "—"
                     }
                     val balanceColor = when {
+                        hideAmounts -> TextPrimary
                         balance != null && balance < 0L -> ExpenseRed
                         else -> TextPrimary
                     }
                     val carryLast = state.carryState.lastAmount
                     val carryText = when (state.carryState) {
                         is CarryState.Loading -> if (carryLast != null) {
-                            "Từ tháng trước: ${formatMoney(carryLast)}"
+                            "Từ tháng trước: ${displayMoney(carryLast, hideAmounts)}"
                         } else {
                             "Từ tháng trước: …"
                         }
-                        is CarryState.Success -> "Từ tháng trước: ${formatMoney(state.carryState.amount)}"
+                        is CarryState.Success -> "Từ tháng trước: ${displayMoney(state.carryState.amount, hideAmounts)}"
                         is CarryState.Error -> if (carryLast != null) {
-                            "Từ tháng trước: ${formatMoney(carryLast)} (chưa cập nhật)"
+                            "Từ tháng trước: ${displayMoney(carryLast, hideAmounts)} (chưa cập nhật)"
                         } else {
                             "Từ tháng trước: —"
                         }
@@ -331,6 +360,55 @@ fun OverviewScreen(
                             },
                             modifier = Modifier.testTag("carry_amount"),
                         )
+                        if (state.selectedMonth == YearMonth.from(state.today)) {
+                            val spendable = state.spendableCurrentMonth
+                            val spendableText = if (spendable != null) {
+                                "Có thể tiêu: ${displayMoney(spendable, hideAmounts)}"
+                            } else {
+                                "Có thể tiêu: —"
+                            }
+                            val spendableColor = when {
+                                hideAmounts -> TextSecondary
+                                spendable != null && spendable < 0L -> ExpenseRed
+                                else -> TextPrimary
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = spendableText,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = spendableColor,
+                                modifier = Modifier.testTag("spendable_amount"),
+                            )
+                            val payday = state.paydayCountdown
+                            if (payday != null) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                val paydayText = when (payday.tone) {
+                                    PaydayTone.TODAY -> "Hôm nay lương về"
+                                    PaydayTone.BROKE -> "Đã hết tiền trước kỳ lương"
+                                    PaydayTone.NORMAL -> {
+                                        val perDay = payday.dailyAvailable
+                                        if (perDay != null) {
+                                            "Còn ${payday.daysLeft} ngày tới lương · ${displayMoney(perDay, hideAmounts)}/ngày"
+                                        } else {
+                                            "Còn ${payday.daysLeft} ngày tới lương"
+                                        }
+                                    }
+                                }
+                                val paydayColor = when {
+                                    payday.tone == PaydayTone.BROKE -> ExpenseRed
+                                    payday.tone == PaydayTone.TODAY -> IncomeGreen
+                                    else -> TextSecondary
+                                }
+                                Text(
+                                    text = paydayText,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (payday.tone != PaydayTone.NORMAL) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = paydayColor,
+                                    modifier = Modifier.testTag("payday_countdown_text"),
+                                )
+                            }
+                        }
                         if (state.hasPendingWrites) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
@@ -380,8 +458,8 @@ fun OverviewScreen(
                     SectionCard(modifier = Modifier.testTag("summary_card")) {
                         SummaryRow(
                             label = "Thu",
-                            value = formatSigned(summary.thu),
-                            valueColor = if (summary.thu > 0) IncomeGreen else TextPrimary,
+                            value = displaySigned(summary.thu, hideAmounts),
+                            valueColor = if (!hideAmounts && summary.thu > 0) IncomeGreen else TextPrimary,
                         )
                         HorizontalDivider(
                             color = DividerColor,
@@ -389,22 +467,8 @@ fun OverviewScreen(
                         )
                         SummaryRow(
                             label = "Chi",
-                            value = if (summary.chi > 0) "-" + formatMoney(summary.chi) else formatMoney(0),
-                            valueColor = if (summary.chi > 0) ExpenseRed else TextPrimary,
-                        )
-                        HorizontalDivider(
-                            color = DividerColor,
-                            modifier = Modifier.padding(vertical = 10.dp),
-                        )
-                        val bizColor = when {
-                            summary.laiRong > 0 -> IncomeGreen
-                            summary.laiRong < 0 -> ExpenseRed
-                            else -> TextPrimary
-                        }
-                        SummaryRow(
-                            label = "Lãi ròng kinh doanh",
-                            value = formatSigned(summary.laiRong),
-                            valueColor = bizColor,
+                            value = displayNegativeMoney(summary.chi, hideAmounts),
+                            valueColor = if (!hideAmounts && summary.chi > 0) ExpenseRed else TextPrimary,
                         )
                     }
                 }
@@ -445,11 +509,11 @@ fun OverviewScreen(
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "${formatMoney(limitStatus.spent)} / ${formatMoney(limitStatus.limit)} · ${limitStatus.rawPercent}%",
+                                text = "${displayMoney(limitStatus.spent, hideAmounts)} / ${displayMoney(limitStatus.limit, hideAmounts)} · ${displayPercent(limitStatus.rawPercent, hideAmounts)}",
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.Medium,
                                 ),
-                                color = if (limitStatus.tone == LimitTone.OVER) ExpenseRed else TextSecondary,
+                                color = if (!hideAmounts && limitStatus.tone == LimitTone.OVER) ExpenseRed else TextSecondary,
                                 modifier = Modifier.testTag("limit_summary_text"),
                             )
                             Spacer(modifier = Modifier.height(10.dp))
@@ -462,7 +526,7 @@ fun OverviewScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(limitStatus.progress)
+                                        .fillMaxWidth(if (hideAmounts) 0f else limitStatus.progress)
                                         .height(10.dp)
                                         .clip(RoundedCornerShape(5.dp))
                                         .background(barColor),
@@ -470,9 +534,18 @@ fun OverviewScreen(
                             }
                             if (allowance != null) {
                                 Spacer(modifier = Modifier.height(8.dp))
-                                if (allowance.remaining > 0L) {
+                                if (hideAmounts) {
                                     Text(
-                                        text = "Còn tiêu được ${formatMoney(allowance.perDay)} mỗi ngày (${allowance.daysLeft} ngày)",
+                                        text = "Còn tiêu được $MASKED_MONEY mỗi ngày (${allowance.daysLeft} ngày)",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = TextSecondary,
+                                        modifier = Modifier.testTag("daily_allowance_text"),
+                                    )
+                                } else if (allowance.remaining > 0L) {
+                                    Text(
+                                        text = "Còn tiêu được ${displayMoney(allowance.perDay, false)} mỗi ngày (${allowance.daysLeft} ngày)",
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             fontWeight = FontWeight.Medium,
                                         ),
@@ -527,15 +600,283 @@ fun OverviewScreen(
                             )
                         } else {
                             Text(
-                                text = "Người ta nợ tôi: ${formatMoney(debtSummary.theyOweTotal)}",
+                                text = "Người ta nợ tôi: ${displayMoney(debtSummary.theyOweTotal, hideAmounts)}",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (debtSummary.theyOweTotal > 0L) IncomeGreen else TextSecondary,
+                                color = if (!hideAmounts && debtSummary.theyOweTotal > 0L) IncomeGreen else TextSecondary,
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Tôi nợ: ${formatMoney(debtSummary.iOweTotal)}",
+                                text = "Tôi nợ: ${displayMoney(debtSummary.iOweTotal, hideAmounts)}",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (debtSummary.iOweTotal > 0L) ExpenseRed else TextSecondary,
+                                color = if (!hideAmounts && debtSummary.iOweTotal > 0L) ExpenseRed else TextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                // Savings Goals Summary Card
+                item(key = "goals_summary_card") {
+                    val totalSaved = state.totalSavedGoals
+                    SectionCard(
+                        modifier = Modifier
+                            .clickable(onClick = onOpenGoalsScreen)
+                            .testTag("goals_summary_card"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Tiết kiệm",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                            )
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_right),
+                                contentDescription = "Mở mục tiêu tiết kiệm",
+                                tint = TextSecondary,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        if (totalSaved == null) {
+                            Text(
+                                text = "Đã để dành: —",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                        } else {
+                            Text(
+                                text = "Đã để dành: ${displayMoney(totalSaved, hideAmounts)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (!hideAmounts && totalSaved > 0L) IncomeGreen else TextSecondary,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${state.goals.size} mục tiêu",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                // #7 Wishlist Entry Card
+                item(key = "wishlist_summary_card") {
+                    val pendingCount = state.wishlist.count { !it.bought }
+                    SectionCard(
+                        modifier = Modifier
+                            .clickable(onClick = onOpenWishlistScreen)
+                            .testTag("wishlist_summary_card"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Muốn mua",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = when {
+                                        !state.isWishlistLoaded || state.isWishlistWaitingForNetwork -> "—"
+                                        pendingCount == 0 -> "Chưa có món đang chờ"
+                                        else -> "$pendingCount món đang cân nhắc"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                            }
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_right),
+                                contentDescription = "Mở danh sách muốn mua",
+                                tint = TextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                // #8 Emergency Fund Card
+                item(key = "emergency_fund_card") {
+                    val ef = state.emergencyFundStatus
+                    val cfg = state.emergencyFundConfig
+                    val efColor = when (ef.tone) {
+                        EmergencyFundTone.SAFE -> IncomeGreen
+                        EmergencyFundTone.WARNING -> WarningOrange
+                        EmergencyFundTone.CRITICAL -> ExpenseRed
+                        EmergencyFundTone.NO_DATA -> TextSecondary
+                    }
+                    SectionCard(
+                        modifier = Modifier
+                            .clickable { showEmergencyDialog = true }
+                            .testTag("emergency_fund_card"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Quỹ dự phòng",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = "Thiết lập",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = BrandPrimary,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        when {
+                            state.emergencySpendError -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "Cần mạng để tính trung bình chi.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = onRetryEmergencySpend,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(text = "Thử lại", color = BrandPrimary)
+                                    }
+                                }
+                            }
+                            cfg == null -> {
+                                Text(
+                                    text = "Chạm để chọn mục tiêu tiết kiệm hoặc nhập số tiền dự phòng.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    text = "Số tiền quỹ: ${displayMoney(ef.fundAmount, hideAmounts)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val statusLine = when {
+                                    state.isLoadingEmergencySpend -> "Đang tính toán…"
+                                    ef.monthsCovered == null -> "Chưa đủ dữ liệu"
+                                    else -> "Đủ sống khoảng ${formatMonthsCovered(ef.monthsCovered)} tháng"
+                                }
+                                Text(
+                                    text = statusLine,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (state.isLoadingEmergencySpend) TextSecondary else efColor,
+                                    modifier = Modifier.testTag("emergency_fund_status_text"),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // #9 No-Snack Streak Card
+                item(key = "streak_card") {
+                    val streak = state.streakStatus
+                    SectionCard(modifier = Modifier.testTag("streak_card")) {
+                        Text(
+                            text = "Chuỗi không tiêu lặt vặt",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        when {
+                            state.streakError -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "Cần mạng để kiểm tra chuỗi.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = onRetryStreak,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(text = "Thử lại", color = BrandPrimary)
+                                    }
+                                }
+                            }
+                            streak == null -> {
+                                Text(
+                                    text = if (state.isLoadingStreak) "Đang kiểm tra…" else "—",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                            }
+                            !streak.hasAnyRecord -> {
+                                Text(
+                                    text = "Chưa có dữ liệu giao dịch.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    text = "Đã ${streak.currentDays} ngày không tiêu lặt vặt",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (streak.currentDays > 0) IncomeGreen else TextPrimary,
+                                    modifier = Modifier.testTag("streak_days_text"),
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Kỷ lục: ${streak.bestDays} ngày",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Monthly Recap Summary Entry Card
+                item(key = "monthly_summary_entry_card") {
+                    SectionCard(
+                        modifier = Modifier
+                            .clickable(onClick = onOpenSummaryScreen)
+                            .testTag("monthly_summary_entry_card"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Tổng kết",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Xem dư ra, top chi tiêu và so tháng trước",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_right),
+                                contentDescription = "Mở tổng kết tháng",
+                                tint = TextSecondary,
                             )
                         }
                     }
@@ -559,6 +900,33 @@ fun OverviewScreen(
                                     if (index > 0) {
                                         Spacer(modifier = Modifier.height(12.dp))
                                     }
+                                    val catLimit = state.categoryLimits[item.category]
+                                    val catStatus = computeLimitStatus(item.amount, catLimit)
+                                    val barProgress = if (hideAmounts) {
+                                        0f
+                                    } else {
+                                        catStatus?.progress ?: item.ratio
+                                    }
+                                    val barColor = if (catStatus != null) {
+                                        when (catStatus.tone) {
+                                            LimitTone.SAFE -> IncomeGreen
+                                            LimitTone.WARNING -> WarningOrange
+                                            LimitTone.OVER -> ExpenseRed
+                                        }
+                                    } else {
+                                        ExpenseRed
+                                    }
+                                    val amountText = if (catStatus != null) {
+                                        "${displayMoney(item.amount, hideAmounts)} / ${displayMoney(catStatus.limit, hideAmounts)}"
+                                    } else {
+                                        displayMoney(item.amount, hideAmounts)
+                                    }
+                                    val amountColor = when {
+                                        hideAmounts -> TextPrimary
+                                        catStatus?.tone == LimitTone.OVER -> ExpenseRed
+                                        catStatus?.tone == LimitTone.WARNING -> WarningOrange
+                                        else -> TextPrimary
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -573,11 +941,11 @@ fun OverviewScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = formatMoney(item.amount),
-                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                            text = amountText,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.SemiBold,
                                             ),
-                                            color = TextPrimary,
+                                            color = amountColor,
                                             maxLines = 1,
                                             softWrap = false,
                                         )
@@ -592,10 +960,10 @@ fun OverviewScreen(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .fillMaxWidth(item.ratio)
+                                                .fillMaxWidth(barProgress)
                                                 .height(8.dp)
                                                 .clip(RoundedCornerShape(4.dp))
-                                                .background(ExpenseRed),
+                                                .background(barColor),
                                         )
                                     }
                                 }
@@ -723,6 +1091,114 @@ fun OverviewScreen(
             },
         )
     }
+
+    if (showEmergencyDialog) {
+        val currentCfg = state.emergencyFundConfig ?: EmergencyFundConfig()
+        var mode by rememberSaveable { mutableStateOf(currentCfg.fundMode.code) }
+        var selectedGoalId by rememberSaveable { mutableStateOf(currentCfg.goalId) }
+        var manualDigits by rememberSaveable {
+            mutableStateOf(if (currentCfg.manualAmount > 0L) currentCfg.manualAmount.toString() else "")
+        }
+        AlertDialog(
+            onDismissRequest = { showEmergencyDialog = false },
+            containerColor = CardSurface,
+            title = {
+                Text(
+                    text = "Thiết lập quỹ dự phòng",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { mode = EmergencyFundMode.MANUAL.code },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = mode == EmergencyFundMode.MANUAL.code,
+                            onClick = { mode = EmergencyFundMode.MANUAL.code },
+                        )
+                        Text(text = "Nhập số tiền thủ công", color = TextPrimary)
+                    }
+                    if (mode == EmergencyFundMode.MANUAL.code) {
+                        MoneyTextField(
+                            digitsValue = manualDigits,
+                            onDigitsChange = { manualDigits = it },
+                            label = "Số tiền quỹ",
+                            testTag = "emergency_manual_input",
+                        )
+                    }
+                    if (state.goals.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    mode = EmergencyFundMode.GOAL.code
+                                    if (selectedGoalId.isBlank()) {
+                                        selectedGoalId = state.goals.first().id
+                                    }
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = mode == EmergencyFundMode.GOAL.code,
+                                onClick = {
+                                    mode = EmergencyFundMode.GOAL.code
+                                    if (selectedGoalId.isBlank()) {
+                                        selectedGoalId = state.goals.first().id
+                                    }
+                                },
+                            )
+                            Text(text = "Lấy từ mục tiêu tiết kiệm", color = TextPrimary)
+                        }
+                        if (mode == EmergencyFundMode.GOAL.code) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                state.goals.forEach { goal ->
+                                    val selected = goal.id == selectedGoalId
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { selectedGoalId = goal.id },
+                                        label = { Text(text = goal.name, maxLines = 1) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val manualVal = com.example.logic.parseMoney(manualDigits)
+                        val cfg = EmergencyFundConfig(
+                            mode = mode,
+                            goalId = if (mode == EmergencyFundMode.GOAL.code) selectedGoalId else "",
+                            manualAmount = if (mode == EmergencyFundMode.MANUAL.code) manualVal else 0L,
+                        )
+                        showEmergencyDialog = false
+                        onSaveEmergencyFund(cfg)
+                    },
+                    modifier = Modifier.testTag("emergency_save_button"),
+                ) {
+                    Text(text = "Lưu", color = BrandPrimary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmergencyDialog = false }) {
+                    Text(text = "Hủy", color = TextSecondary)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -761,12 +1237,15 @@ private fun ComparisonRow(
     previousAmount: Long,
     bold: Boolean,
 ) {
+    val hideAmounts = LocalHideAmounts.current
     val diff = currentAmount - previousAmount
-    val (deltaText, deltaColor) = when {
-        previousAmount == 0L && currentAmount > 0L -> "mới" to WarningOrange
-        diff > 0L -> "tăng ${formatMoney(diff)}" to ExpenseRed
-        diff < 0L -> "giảm ${formatMoney(-diff)}" to IncomeGreen
-        else -> "không đổi" to TextSecondary
+    val deltaText = displayComparisonDelta(currentAmount, previousAmount, hideAmounts)
+    val deltaColor = when {
+        hideAmounts -> TextSecondary
+        previousAmount == 0L && currentAmount > 0L -> WarningOrange
+        diff > 0L -> ExpenseRed
+        diff < 0L -> IncomeGreen
+        else -> TextSecondary
     }
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -790,7 +1269,7 @@ private fun ComparisonRow(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = formatMoney(currentAmount),
+            text = displayMoney(currentAmount, hideAmounts),
             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
             color = TextPrimary,
             maxLines = 1,

@@ -103,3 +103,65 @@ sealed interface RevenueCostOutcome {
     data class Profit(val amount: Long, val revenue: Long, val cost: Long) : RevenueCostOutcome
     data class Loss(val amount: Long, val revenue: Long, val cost: Long) : RevenueCostOutcome
 }
+
+@Keep
+@IgnoreExtraProperties
+data class SavingsGoal(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val target: Long = 0L,
+    val saved: Long = 0L,
+    val deadline: String = "",
+    val createdAt: Long = 0L,
+)
+
+data class GoalProgress(
+    val percent: Int,
+    val ratio: Float,
+    val isCompleted: Boolean,
+    val monthlyNeeded: Long?,
+    val isOverdue: Boolean,
+)
+
+enum class SearchRange(val label: String, val monthsBack: Int?) {
+    THREE_MONTHS("3 tháng", 3),
+    TWELVE_MONTHS("12 tháng", 12),
+    ALL("Tất cả", null),
+}
+
+data class SearchSummary(
+    val count: Int,
+    val totalThu: Long,
+    val totalChi: Long,
+)
+
+enum class CategoryLimitWarningTone {
+    WARNING,
+    OVER,
+}
+
+data class CategoryLimitWarning(
+    val category: String,
+    val tone: CategoryLimitWarningTone,
+)
+
+data class TopExpenseCategory(
+    val category: String,
+    val amount: Long,
+    val percent: Int,
+    val ratio: Float,
+)
+
+data class MonthlyRecap(
+    val isEmpty: Boolean,
+    val totalThu: Long,
+    val totalChi: Long,
+    val surplus: Long,
+    val topCategories: List<TopExpenseCategory>,
+    val largestExpense: Transaction?,
+    val recordedDaysCount: Int,
+    val chiDiffFromPrevious: Long?,
+    val surplusDiffFromPrevious: Long?,
+    val previousTotalChi: Long?,
+    val previousSurplus: Long?,
+)

@@ -70,6 +70,7 @@ object Categories {
     const val MAX_TEMPLATES = 12
     const val MAX_RECURRING_NAME_LENGTH = 30
     const val MAX_DEBT_PERSON_LENGTH = 40
+    const val MAX_GOAL_NAME_LENGTH = 40
 }
 
 enum class AppTab(val label: String) {
@@ -83,18 +84,14 @@ enum class HistoryFilter(val label: String) {
     ALL("Tất cả"),
     THU("Thu"),
     CHI("Chi"),
-    BUSINESS("Kinh doanh"),
 }
 
 data class MonthlySummary(
     val thu: Long = 0L,
     val chi: Long = 0L,
-    val loi: Long = 0L,
-    val lo: Long = 0L,
     val carry: Long? = null,
 ) {
-    val laiRong: Long get() = loi - lo
-    val balance: Long? get() = carry?.let { it + thu - chi + laiRong }
+    val balance: Long? get() = carry?.let { it + thu - chi }
 }
 
 data class CategoryBreakdown(

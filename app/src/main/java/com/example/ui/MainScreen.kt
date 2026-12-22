@@ -95,6 +95,8 @@ fun MainScreen(
         TransactionFormScreen(
             request = activeForm,
             selectedMonth = state.selectedMonth,
+            userCategories = state.userCategories,
+            recentNoteTransactions = state.recentNoteTransactions,
             onClose = viewModel::closeForm,
             onSave = { txId, isEdit, type, amount, category, note, dateIso, revenue, cost ->
                 viewModel.saveTransaction(
@@ -110,6 +112,7 @@ fun MainScreen(
                     closeAfterTrigger = true,
                 )
             },
+            onDuplicateForToday = viewModel::duplicateTransactionForToday,
             onDelete = viewModel::deleteTransaction,
         )
         return
@@ -133,6 +136,87 @@ fun MainScreen(
         return
     }
 
+    if (state.isGoalsScreenOpen) {
+        GoalsScreen(
+            goals = state.goals,
+            today = state.today,
+            isLoaded = state.isGoalsLoaded,
+            isWaitingForNetwork = state.isGoalsWaitingForNetwork,
+            errorMessage = state.goalsError,
+            snackbarHostState = snackbarHostState,
+            onClose = viewModel::closeGoalsScreen,
+            onRetry = viewModel::retryGoals,
+            onSaveGoal = viewModel::saveGoal,
+            onDeposit = viewModel::depositGoal,
+            onWithdraw = viewModel::withdrawGoal,
+            onDeleteGoal = viewModel::deleteGoal,
+        )
+        return
+    }
+
+    if (state.isSearchScreenOpen) {
+        SearchScreen(
+            state = state,
+            snackbarHostState = snackbarHostState,
+            onClose = viewModel::closeSearchScreen,
+            onSelectRange = viewModel::setSearchRange,
+            onQueryChange = viewModel::updateSearchQuery,
+            onFilterChange = viewModel::updateSearchFilter,
+            onMinAmountChange = viewModel::updateSearchMinAmount,
+            onMaxAmountChange = viewModel::updateSearchMaxAmount,
+            onSaveScroll = viewModel::saveSearchScroll,
+            onRetry = viewModel::retrySearch,
+            onTransactionClick = viewModel::openEditForm,
+        )
+        return
+    }
+
+    if (state.isSummaryScreenOpen) {
+        MonthlySummaryScreen(
+            state = state,
+            snackbarHostState = snackbarHostState,
+            onClose = viewModel::closeSummaryScreen,
+            onPreviousMonth = viewModel::previousMonth,
+            onNextMonth = viewModel::nextMonth,
+            onJumpToCurrentMonth = viewModel::jumpToCurrentMonth,
+            onRetry = viewModel::retryLoad,
+            onRetryPreviousMonth = viewModel::retryPreviousMonth,
+            onTransactionClick = viewModel::openEditForm,
+        )
+        return
+    }
+
+    if (state.isCalendarScreenOpen) {
+        CalendarScreen(
+            state = state,
+            snackbarHostState = snackbarHostState,
+            onClose = viewModel::closeCalendarScreen,
+            onPreviousMonth = viewModel::previousMonth,
+            onNextMonth = viewModel::nextMonth,
+            onJumpToCurrentMonth = viewModel::jumpToCurrentMonth,
+            onTransactionClick = viewModel::openEditForm,
+        )
+        return
+    }
+
+    if (state.isWishlistScreenOpen) {
+        WishlistScreen(
+            items = state.wishlist,
+            spendableBalance = state.spendableCurrentMonth,
+            today = state.today,
+            isLoaded = state.isWishlistLoaded,
+            isWaitingForNetwork = state.isWishlistWaitingForNetwork,
+            errorMessage = state.wishlistError,
+            snackbarHostState = snackbarHostState,
+            onClose = viewModel::closeWishlistScreen,
+            onRetry = viewModel::retryWishlist,
+            onSaveItem = viewModel::saveWishlistItem,
+            onDeleteItem = viewModel::deleteWishlistItem,
+            onMarkBought = viewModel::markWishlistBought,
+        )
+        return
+    }
+
     BackHandler(enabled = state.selectedTab != AppTab.OVERVIEW) {
         viewModel.selectTab(AppTab.OVERVIEW)
     }
@@ -145,7 +229,7 @@ fun MainScreen(
         floatingActionButton = {
             if (state.selectedTab == AppTab.OVERVIEW || state.selectedTab == AppTab.HISTORY) {
                 FloatingActionButton(
-                    onClick = viewModel::openAddForm,
+                    onClick = { viewModel.openAddForm() },
                     shape = CircleShape,
                     containerColor = BrandPrimary,
                     contentColor = BrandOnPrimary,
@@ -228,6 +312,12 @@ fun MainScreen(
                         onConfirmRecurring = viewModel::confirmRecurring,
                         onSkipRecurring = viewModel::skipRecurringMonth,
                         onOpenDebtScreen = viewModel::openDebtScreen,
+                        onOpenGoalsScreen = viewModel::openGoalsScreen,
+                        onOpenSummaryScreen = viewModel::openSummaryScreen,
+                        onOpenWishlistScreen = viewModel::openWishlistScreen,
+                        onSaveEmergencyFund = viewModel::saveEmergencyFundConfig,
+                        onRetryEmergencySpend = viewModel::retryEmergencySpend,
+                        onRetryStreak = viewModel::retryStreak,
                     )
                     AppTab.HISTORY -> HistoryScreen(
                         state = state,
@@ -236,6 +326,8 @@ fun MainScreen(
                         onJumpToCurrentMonth = viewModel::jumpToCurrentMonth,
                         onRetry = viewModel::retryLoad,
                         onTransactionClick = viewModel::openEditForm,
+                        onOpenMultiSearch = viewModel::openSearchScreen,
+                        onOpenCalendar = viewModel::openCalendarScreen,
                     )
                     AppTab.BUSINESS -> BusinessScreen(
                         state = state,
@@ -243,10 +335,13 @@ fun MainScreen(
                         onNextMonth = viewModel::nextMonth,
                         onJumpToCurrentMonth = viewModel::jumpToCurrentMonth,
                         onRetry = viewModel::retryLoad,
+                        onRetryFund = viewModel::refreshBusinessFund,
                         onRetry7Days = viewModel::retryBusiness7Days,
                         onToggleDate = viewModel::toggleBusinessDate,
                         onTransactionClick = viewModel::openEditForm,
+                        onCapitalClick = viewModel::openEditCapitalForm,
                         newQuickId = viewModel::newQuickBusinessId,
+                        newQuickCapitalId = viewModel::newQuickCapitalId,
                         onQuickSave = { txId, type, amount, note, dateIso, revenue, cost ->
                             viewModel.saveTransaction(
                                 txId = txId,
@@ -259,6 +354,17 @@ fun MainScreen(
                                 revenue = revenue,
                                 cost = cost,
                                 closeAfterTrigger = false,
+                            )
+                        },
+                        onQuickCapitalSave = { capId, type, amount, note, dateIso ->
+                            viewModel.saveCapitalEntry(
+                                capId = capId,
+                                isEdit = false,
+                                type = type,
+                                amount = amount,
+                                note = note,
+                                dateIso = dateIso,
+                                closeForm = false,
                             )
                         },
                     )
@@ -275,10 +381,39 @@ fun MainScreen(
                         onDeleteTemplate = viewModel::deleteTemplate,
                         onSaveRecurring = viewModel::saveRecurring,
                         onDeleteRecurring = viewModel::deleteRecurring,
+                        onSaveCategoryLimits = viewModel::saveCategoryLimits,
+                        onRetryCategoryLimits = viewModel::retryCategoryLimits,
+                        onAddCategory = viewModel::addCustomCategory,
+                        onRenameCategory = viewModel::renameCustomCategory,
+                        onSetCategoryHidden = viewModel::setCategoryHidden,
+                        onDismissRenameError = viewModel::dismissRenameError,
+                        onSavePaydayDay = viewModel::savePaydayDay,
+                        onSaveStreakCategories = viewModel::saveStreakCategories,
                         onSignOut = onSignOut,
                     )
                 }
             }
         }
+    }
+
+    val capitalRequest = state.capitalFormRequest
+    if (capitalRequest != null) {
+        CapitalEditDialog(
+            request = capitalRequest,
+            currentBusinessFund = state.businessFundState.lastSummary?.currentFund,
+            onDismiss = viewModel::closeCapitalForm,
+            onSave = { capId, isEdit, type, amount, note, dateIso ->
+                viewModel.saveCapitalEntry(
+                    capId = capId,
+                    isEdit = isEdit,
+                    type = type,
+                    amount = amount,
+                    note = note,
+                    dateIso = dateIso,
+                    closeForm = true,
+                )
+            },
+            onDelete = viewModel::deleteCapitalEntry,
+        )
     }
 }

@@ -9,6 +9,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,9 +19,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,13 +51,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.MainUiState
 import com.example.ProfileState
 import com.example.R
-import com.example.logic.formatMoney
+import com.example.logic.VndVisualTransformation
+import com.example.logic.displayMoney
 import com.example.logic.parseMoney
 import com.example.model.Categories
 import com.example.model.QuickTemplate
@@ -61,6 +68,7 @@ import com.example.model.TxType
 import com.example.reminder.ReminderManager
 import com.example.ui.theme.BrandOnPrimary
 import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.BrandPrimaryContainer
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.DividerColor
 import com.example.ui.theme.ExpenseRed
@@ -68,6 +76,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import java.time.YearMonth
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     email: String?,
@@ -90,14 +99,26 @@ fun SettingsScreen(
         lastDoneMonth: String,
     ) -> Unit,
     onDeleteRecurring: (String) -> Unit,
+    onSaveCategoryLimits: (Map<String, Long>) -> Unit,
+    onRetryCategoryLimits: () -> Unit,
+    onAddCategory: (TxType, String) -> Unit,
+    onRenameCategory: (TxType, String, String) -> Unit,
+    onSetCategoryHidden: (String, Boolean) -> Unit,
+    onDismissRenameError: () -> Unit,
+    onSavePaydayDay: (Int?) -> Unit,
+    onSaveStreakCategories: (List<String>) -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val hideAmounts = LocalHideAmounts.current
+    val themeMode = LocalThemeMode.current
+    val setThemeMode = LocalSetThemeMode.current
     val listState = rememberLazyListState()
     var limitDigits by rememberSaveable(state.selectedMonth.toString()) {
         mutableStateOf(state.monthlyLimit?.toString().orEmpty())
     }
+    val amountTransform = remember { VndVisualTransformation() }
     var showEditNameDialog by rememberSaveable { mutableStateOf(false) }
     var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
     var editingName by rememberSaveable { mutableStateOf("") }
@@ -146,11 +167,18 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "title") {
-            Text(
-                text = "Cài đặt",
-                style = MaterialTheme.typography.titleLarge,
-                color = TextPrimary,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Cài đặt",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                )
+                HideAmountsButton()
+            }
         }
 
         item(key = "account_card") {
@@ -245,6 +273,181 @@ fun SettingsScreen(
                         text = "Đăng xuất",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     )
+                }
+            }
+        }
+
+        // #10 Theme Mode Card
+        item(key = "theme_card") {
+            SectionCard(modifier = Modifier.testTag("settings_theme_card")) {
+                Text(
+                    text = "Giao diện",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                val modes = ThemeMode.entries
+                val selectedIdx = modes.indexOf(themeMode).coerceAtLeast(0)
+                SegmentedChoiceRow(
+                    options = modes.map { it.label to BrandPrimary },
+                    selectedIndex = selectedIdx,
+                    onSelect = { idx -> setThemeMode(modes[idx]) },
+                    testTagPrefix = "theme_mode",
+                )
+            }
+        }
+
+        // #5 Payday Countdown Setting
+        item(key = "payday_card") {
+            var paydayInput by rememberSaveable(state.paydayDay) {
+                mutableStateOf(state.paydayDay?.toString().orEmpty())
+            }
+            var paydayError by rememberSaveable { mutableStateOf<String?>(null) }
+            SectionCard(modifier = Modifier.testTag("settings_payday_card")) {
+                Text(
+                    text = "Ngày nhận lương",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Nhập ngày từ 1–31 (để trống để tắt đếm ngược trên Tổng quan). Tháng ngắn tự lùi về ngày cuối tháng.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = paydayInput,
+                    onValueChange = { incoming ->
+                        paydayInput = incoming.filter { it.isDigit() }.take(2)
+                        paydayError = null
+                    },
+                    label = { Text("Ngày (1–31)") },
+                    placeholder = { Text("Tắt", color = TextSecondary) },
+                    isError = paydayError != null,
+                    supportingText = if (paydayError != null) {
+                        { Text(paydayError!!, color = ExpenseRed) }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandPrimary,
+                        unfocusedBorderColor = DividerColor,
+                        focusedContainerColor = CardSurface,
+                        unfocusedContainerColor = CardSurface,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("payday_day_input"),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        val trimmed = paydayInput.trim()
+                        if (trimmed.isEmpty()) {
+                            onSavePaydayDay(null)
+                        } else {
+                            val d = trimmed.toIntOrNull()
+                            if (d == null || d !in 1..31) {
+                                paydayError = "Nhập số từ 1 đến 31."
+                            } else {
+                                onSavePaydayDay(d)
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandPrimary,
+                        contentColor = BrandOnPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("payday_save_button"),
+                ) {
+                    Text(text = "Lưu ngày nhận lương", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // #2 Custom Category Manager
+        item(key = "categories_card") {
+            CategoryManagerCard(
+                userCategories = state.userCategories,
+                renameProgress = state.renameProgress,
+                onAddCategory = onAddCategory,
+                onRenameCategory = onRenameCategory,
+                onSetHidden = onSetCategoryHidden,
+                onRetryRename = onRenameCategory,
+                onDismissRenameError = onDismissRenameError,
+            )
+        }
+
+        // #9 Streak Categories Setting
+        item(key = "streak_settings_card") {
+            var selectedStreakCats by remember(state.streakConfig.categories) {
+                mutableStateOf(state.streakConfig.categories.toSet())
+            }
+            SectionCard(modifier = Modifier.testTag("settings_streak_card")) {
+                Text(
+                    text = "Danh mục chi tiêu lặt vặt",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Chọn các danh mục để tính chuỗi ngày không tiêu lặt vặt trên Tổng quan.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    state.userCategories.activeFor(TxType.CHI).forEach { cat ->
+                        val selected = cat in selectedStreakCats
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                selectedStreakCats = if (selected) {
+                                    selectedStreakCats - cat
+                                } else {
+                                    selectedStreakCats + cat
+                                }
+                            },
+                            label = { Text(text = cat, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BrandPrimaryContainer,
+                                selectedLabelColor = BrandPrimary,
+                                containerColor = CardSurface,
+                                labelColor = TextPrimary,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = DividerColor,
+                                selectedBorderColor = BrandPrimary,
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = { onSaveStreakCategories(selectedStreakCats.toList()) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandPrimary,
+                        contentColor = BrandOnPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("streak_save_button"),
+                ) {
+                    Text(text = "Lưu danh mục lặt vặt", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -375,7 +578,7 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${formatMoney(tpl.amount)} · ${tpl.category}",
+                                    text = "${displayMoney(tpl.amount, hideAmounts)} · ${tpl.category}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                 )
@@ -453,7 +656,7 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${formatMoney(rec.amount)} · Ngày ${rec.dayOfMonth} · ${rec.category}",
+                                    text = "${displayMoney(rec.amount, hideAmounts)} · Ngày ${rec.dayOfMonth} · ${rec.category}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                 )
@@ -507,7 +710,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = if (state.monthlyLimit != null) {
-                        "Hiện tại: ${formatMoney(state.monthlyLimit)}. Để trống rồi Lưu để xóa."
+                        "Hiện tại: ${displayMoney(state.monthlyLimit, hideAmounts)}. Để trống rồi Lưu để xóa."
                     } else {
                         "Chưa đặt hạn mức. Để trống rồi Lưu để xóa."
                     },
@@ -534,6 +737,142 @@ fun SettingsScreen(
                         text = "Lưu",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     )
+                }
+            }
+        }
+
+        item(key = "category_limits_card") {
+            SectionCard(modifier = Modifier.testTag("settings_category_limits_card")) {
+                Text(
+                    text = "Hạn mức theo danh mục",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Áp dụng cho mọi tháng (chỉ danh mục Chi). Để trống là không giới hạn.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                when {
+                    state.categoryLimitsError != null -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = state.categoryLimitsError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ExpenseRed,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onRetryCategoryLimits,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(text = "Thử lại", color = BrandPrimary, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    !state.isCategoryLimitsLoaded -> {
+                        Text(
+                            text = "Đang tải…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                        )
+                    }
+                    state.isCategoryLimitsWaitingForNetwork -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Đang chờ kết nối mạng…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onRetryCategoryLimits,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(text = "Thử lại", color = BrandPrimary, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    else -> {
+                        val chiCategories = state.userCategories.chi
+                        val draftValues = chiCategories.associateWith { cat ->
+                            rememberSaveable(cat, state.categoryLimits[cat]) {
+                                mutableStateOf(state.categoryLimits[cat]?.toString().orEmpty())
+                            }
+                        }
+                        chiCategories.forEachIndexed { idx, cat ->
+                            if (idx > 0) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                            val draftState = draftValues.getValue(cat)
+                            OutlinedTextField(
+                                value = draftState.value,
+                                onValueChange = { incoming ->
+                                    draftState.value = incoming.filter { it.isDigit() }.take(12)
+                                },
+                                label = { Text(text = cat, style = MaterialTheme.typography.bodyMedium) },
+                                placeholder = { Text(text = "Không giới hạn", color = TextSecondary) },
+                                suffix = {
+                                    Text(
+                                        text = "₫",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = TextSecondary,
+                                    )
+                                },
+                                visualTransformation = amountTransform,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = BrandPrimary,
+                                    unfocusedBorderColor = DividerColor,
+                                    focusedContainerColor = CardSurface,
+                                    unfocusedContainerColor = CardSurface,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cat_limit_input_$cat"),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(
+                            onClick = {
+                                val nextLimits = buildMap<String, Long> {
+                                    chiCategories.forEach { cat ->
+                                        val parsed = parseMoney(draftValues.getValue(cat).value)
+                                        if (parsed > 0L) {
+                                            put(cat, parsed)
+                                        }
+                                    }
+                                }
+                                onSaveCategoryLimits(nextLimits)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrandPrimary,
+                                contentColor = BrandOnPrimary,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("category_limits_save_button"),
+                        ) {
+                            Text(
+                                text = "Lưu hạn mức danh mục",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -50,13 +50,18 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.logic.computeRevenueCostOutcome
-import com.example.logic.formatMoney
-import com.example.logic.parseMoney
+import com.example.logic.MoneyExprEval
+import com.example.logic.computeNoteSuggestions
+import com.example.logic.displayMoney
+import com.example.logic.displayOutcomeLabel
+import com.example.logic.evaluateMoneyExpression
+import com.example.logic.evaluateStrictRevenueCost
 import com.example.model.Categories
-import com.example.model.RevenueCostOutcome
+import com.example.model.StrictRevCostOutcome
+import com.example.model.Transaction
 import com.example.model.TransactionFormRequest
 import com.example.model.TxType
+import com.example.model.UserCategories
 import com.example.ui.theme.AppBackground
 import com.example.ui.theme.BrandOnPrimary
 import com.example.ui.theme.BrandPrimary
@@ -76,6 +81,8 @@ import java.time.YearMonth
 fun TransactionFormScreen(
     request: TransactionFormRequest,
     selectedMonth: YearMonth,
+    userCategories: UserCategories = UserCategories(),
+    recentNoteTransactions: List<Transaction>? = null,
     onClose: () -> Unit,
     onSave: (
         txId: String,
@@ -88,9 +95,18 @@ fun TransactionFormScreen(
         revenue: Long?,
         cost: Long?,
     ) -> Unit,
+    onDuplicateForToday: (
+        type: TxType,
+        amount: Long,
+        category: String,
+        note: String,
+        revenue: Long?,
+        cost: Long?,
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onDelete: (txId: String) -> Unit,
 ) {
     BackHandler(onBack = onClose)
+    val hideAmounts = LocalHideAmounts.current
 
     val isBusinessEdit = request.isEdit && request.initialType.isBusiness
     val hasInitialRevCost = request.initialRevenue != null && request.initialCost != null
@@ -165,7 +181,24 @@ fun TransactionFormScreen(
         if (typeIndex == 0) TxType.CHI else TxType.THU
     }
 
-    val categories = if (activeType == TxType.THU) Categories.THU else Categories.CHI
+    val activeBaseCategories = userCategories.activeFor(activeType)
+    val categories = remember(activeBaseCategories, selectedCategory, request.isEdit) {
+        if (request.isEdit && selectedCategory.isNotBlank() && selectedCategory !in activeBaseCategories) {
+            activeBaseCategories + selectedCategory
+        } else {
+            activeBaseCategories
+        }
+    }
+    val noteSuggestions = remember(recentNoteTransactions, activeType, note) {
+        if (recentNoteTransactions == null || isBusinessEdit) {
+            emptyList()
+        } else {
+            computeNoteSuggestions(recentNoteTransactions, activeType, note, maxCount = 4)
+        }
+    }
+    val canDuplicateForToday = request.isEdit &&
+        !request.txId.startsWith("debt_") &&
+        !request.txId.startsWith("rec_")
     val isViewingOtherMonth = !request.isEdit && selectedMonth != YearMonth.now()
     val otherMonthHint = if (isViewingOtherMonth) {
         "Đang xem tháng ${selectedMonth.monthValue.toString().padStart(2, '0')}/${selectedMonth.year} — hãy kiểm tra lại ngày."
@@ -173,9 +206,7 @@ fun TransactionFormScreen(
         null
     }
 
-    val parsedRev = parseMoney(revenueDigits)
-    val parsedCost = parseMoney(costDigits)
-    val revCostOutcome = computeRevenueCostOutcome(parsedRev, parsedCost)
+    val revCostOutcome = evaluateStrictRevenueCost(revenueDigits, costDigits)
 
     Column(
         modifier = Modifier
@@ -204,7 +235,9 @@ fun TransactionFormScreen(
                 text = if (request.isEdit) "Sửa giao dịch" else "Thêm giao dịch",
                 style = MaterialTheme.typography.titleLarge,
                 color = TextPrimary,
+                modifier = Modifier.weight(1f),
             )
+            HideAmountsButton()
         }
 
         Column(
@@ -216,7 +249,7 @@ fun TransactionFormScreen(
         ) {
             if (isBusinessEdit) {
                 SegmentedChoiceRow(
-                    options = listOf("Doanh thu - Vốn" to BrandPrimary, "Nhập thẳng lời/lỗ" to BrandPrimary),
+                    options = listOf("Tiền bán − Tiền hàng" to BrandPrimary, "Nhập thẳng lời/lỗ" to BrandPrimary),
                     selectedIndex = bizModeIndex,
                     onSelect = {
                         bizModeIndex = it
@@ -233,7 +266,7 @@ fun TransactionFormScreen(
                             revenueDigits = it
                             bizError = null
                         },
-                        label = "Doanh thu",
+                        label = "Tiền bán được",
                         testTag = "form_revenue_input",
                     )
                     MoneyTextField(
@@ -242,26 +275,30 @@ fun TransactionFormScreen(
                             costDigits = it
                             bizError = null
                         },
-                        label = "Vốn",
+                        label = "Tiền hàng",
                         testTag = "form_cost_input",
                     )
                     when (revCostOutcome) {
-                        is RevenueCostOutcome.Profit -> Text(
-                            text = "Lời ${formatMoney(revCostOutcome.amount)}",
+                        is StrictRevCostOutcome.Profit -> Text(
+                            text = displayOutcomeLabel(true, revCostOutcome.amount, hideAmounts),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = IncomeGreen,
+                            color = if (hideAmounts) TextPrimary else IncomeGreen,
                         )
-                        is RevenueCostOutcome.Loss -> Text(
-                            text = "Lỗ ${formatMoney(revCostOutcome.amount)}",
+                        is StrictRevCostOutcome.Loss -> Text(
+                            text = displayOutcomeLabel(false, revCostOutcome.amount, hideAmounts),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = ExpenseRed,
+                            color = if (hideAmounts) TextPrimary else ExpenseRed,
                         )
-                        RevenueCostOutcome.BreakEven -> Text(
-                            text = "Hòa vốn, không có gì để ghi",
+                        StrictRevCostOutcome.BreakEven -> Text(
+                            text = "Hòa vốn, không có lãi/lỗ để ghi",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                             color = WarningOrange,
                         )
-                        RevenueCostOutcome.BothZero -> Unit
+                        StrictRevCostOutcome.MissingFields -> Text(
+                            text = "Bắt buộc nhập đủ cả Tiền bán được và Tiền hàng.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
                     }
                     if (bizError != null) {
                         Text(
@@ -286,6 +323,7 @@ fun TransactionFormScreen(
                         label = "Số tiền",
                         errorText = amountError,
                         testTag = "form_amount_input",
+                        allowCalculator = true,
                     )
                 }
             } else {
@@ -294,9 +332,10 @@ fun TransactionFormScreen(
                     selectedIndex = typeIndex,
                     onSelect = { newIndex ->
                         typeIndex = newIndex
-                        val nextCats = if (newIndex == 1) Categories.THU else Categories.CHI
+                        val nextType = if (newIndex == 1) TxType.THU else TxType.CHI
+                        val nextCats = userCategories.activeFor(nextType)
                         if (selectedCategory !in nextCats) {
-                            selectedCategory = nextCats.first()
+                            selectedCategory = nextCats.firstOrNull() ?: "Khác"
                         }
                     },
                     testTagPrefix = "form_type",
@@ -311,6 +350,7 @@ fun TransactionFormScreen(
                     label = "Số tiền",
                     errorText = amountError,
                     testTag = "form_amount_input",
+                    allowCalculator = true,
                     modifier = Modifier.focusRequester(amountFocusRequester),
                 )
 
@@ -386,6 +426,50 @@ fun TransactionFormScreen(
                     .testTag("form_note_input"),
             )
 
+            if (noteSuggestions.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("form_note_suggestions"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    noteSuggestions.forEachIndexed { idx, sug ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                note = sug.note.take(Categories.MAX_NOTE_LENGTH)
+                                amountDigits = sug.amount.toString()
+                                amountError = null
+                                if (sug.category.isNotBlank()) {
+                                    selectedCategory = sug.category
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = "${sug.note} · ${displayMoney(sug.amount, hideAmounts)}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = CardSurface,
+                                labelColor = TextPrimary,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = false,
+                                borderColor = DividerColor,
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("form_note_suggestion_$idx"),
+                        )
+                    }
+                }
+            }
+
             DateSelectorField(
                 dateIso = dateIso,
                 onDateSelected = { dateIso = it },
@@ -399,15 +483,15 @@ fun TransactionFormScreen(
                     if (hasSubmitted) return@Button
                     if (isBusinessEdit && bizModeIndex == 0) {
                         when (revCostOutcome) {
-                            RevenueCostOutcome.BothZero -> {
-                                bizError = "Nhập doanh thu hoặc vốn lớn hơn 0"
+                            StrictRevCostOutcome.MissingFields -> {
+                                bizError = "Bắt buộc nhập đủ cả Tiền bán được và Tiền hàng lớn hơn 0"
                                 return@Button
                             }
-                            RevenueCostOutcome.BreakEven -> {
-                                bizError = "Hòa vốn, không có gì để ghi"
+                            StrictRevCostOutcome.BreakEven -> {
+                                bizError = "Hòa vốn, không có lãi/lỗ để ghi"
                                 return@Button
                             }
-                            is RevenueCostOutcome.Profit -> {
+                            is StrictRevCostOutcome.Profit -> {
                                 hasSubmitted = true
                                 onSave(
                                     request.txId,
@@ -421,7 +505,7 @@ fun TransactionFormScreen(
                                     revCostOutcome.cost,
                                 )
                             }
-                            is RevenueCostOutcome.Loss -> {
+                            is StrictRevCostOutcome.Loss -> {
                                 hasSubmitted = true
                                 onSave(
                                     request.txId,
@@ -437,7 +521,18 @@ fun TransactionFormScreen(
                             }
                         }
                     } else {
-                        val amount = parseMoney(amountDigits)
+                        val evaluated = evaluateMoneyExpression(amountDigits)
+                        val amount = when (evaluated) {
+                            is MoneyExprEval.Valid -> evaluated.value
+                            is MoneyExprEval.Invalid -> {
+                                amountError = evaluated.message
+                                return@Button
+                            }
+                            MoneyExprEval.Empty -> {
+                                amountError = "Nhập số tiền lớn hơn 0"
+                                return@Button
+                            }
+                        }
                         if (amount <= 0L) {
                             amountError = "Nhập số tiền lớn hơn 0"
                             return@Button
@@ -471,6 +566,82 @@ fun TransactionFormScreen(
                     text = "LƯU",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                 )
+            }
+
+            if (canDuplicateForToday) {
+                OutlinedButton(
+                    onClick = {
+                        if (hasSubmitted) return@OutlinedButton
+                        if (isBusinessEdit && bizModeIndex == 0) {
+                            when (revCostOutcome) {
+                                StrictRevCostOutcome.MissingFields -> {
+                                    bizError = "Bắt buộc nhập đủ cả Tiền bán được và Tiền hàng lớn hơn 0"
+                                    return@OutlinedButton
+                                }
+                                StrictRevCostOutcome.BreakEven -> {
+                                    bizError = "Hòa vốn, không có lãi/lỗ để ghi"
+                                    return@OutlinedButton
+                                }
+                                is StrictRevCostOutcome.Profit -> {
+                                    hasSubmitted = true
+                                    onDuplicateForToday(
+                                        TxType.LAI,
+                                        revCostOutcome.amount,
+                                        Categories.BUSINESS,
+                                        note,
+                                        revCostOutcome.revenue,
+                                        revCostOutcome.cost,
+                                    )
+                                }
+                                is StrictRevCostOutcome.Loss -> {
+                                    hasSubmitted = true
+                                    onDuplicateForToday(
+                                        TxType.LO,
+                                        revCostOutcome.amount,
+                                        Categories.BUSINESS,
+                                        note,
+                                        revCostOutcome.revenue,
+                                        revCostOutcome.cost,
+                                    )
+                                }
+                            }
+                        } else {
+                            val evaluated = evaluateMoneyExpression(amountDigits)
+                            val amount = when (evaluated) {
+                                is MoneyExprEval.Valid -> evaluated.value
+                                is MoneyExprEval.Invalid -> {
+                                    amountError = evaluated.message
+                                    return@OutlinedButton
+                                }
+                                MoneyExprEval.Empty -> {
+                                    amountError = "Nhập số tiền lớn hơn 0"
+                                    return@OutlinedButton
+                                }
+                            }
+                            hasSubmitted = true
+                            val finalCategory = if (isBusinessEdit) Categories.BUSINESS else selectedCategory
+                            onDuplicateForToday(activeType, amount, finalCategory, note, null, null)
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandPrimary),
+                    border = BorderStroke(1.dp, BrandPrimary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("form_duplicate_today_button"),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_copy),
+                        contentDescription = null,
+                        tint = BrandPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(0.dp).padding(start = 8.dp))
+                    Text(
+                        text = "Ghi lại cho hôm nay",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
             }
 
             if (request.isEdit) {

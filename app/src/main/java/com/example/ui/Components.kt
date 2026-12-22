@@ -56,18 +56,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.logic.MoneyChip
+import com.example.logic.MoneyExprEval
+import com.example.logic.VndExpressionVisualTransformation
 import com.example.logic.VndVisualTransformation
+import com.example.logic.appendCalcOperator
 import com.example.logic.applyMoneyChip
+import com.example.logic.applyMoneyChipToExpression
 import com.example.logic.dateToIso
+import com.example.logic.displayMoney
+import com.example.logic.displaySigned
 import com.example.logic.epochMillisToLocalDate
+import com.example.logic.evaluateMoneyExpression
 import com.example.logic.formatDateVn
 import com.example.logic.formatMonthLabel
 import com.example.logic.formatShortDateVn
-import com.example.logic.formatSigned
+import com.example.logic.hasCalcOperator
 import com.example.logic.localDateToEpochMillis
 import com.example.logic.parseIsoDate
+import com.example.logic.sanitizeMoneyExpression
 import com.example.model.Transaction
 import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.BrandPrimaryContainer
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.DividerColor
 import com.example.ui.theme.ExpenseRed
@@ -77,6 +86,26 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningOrange
 import com.example.ui.theme.WarningOrangeSoft
 import java.time.YearMonth
+
+@Composable
+fun HideAmountsButton(modifier: Modifier = Modifier) {
+    val hidden = LocalHideAmounts.current
+    val toggle = LocalToggleHideAmounts.current
+    IconButton(
+        onClick = toggle,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag("toggle_hide_amounts_button"),
+    ) {
+        Icon(
+            painter = painterResource(
+                if (hidden) R.drawable.ic_visibility_off else R.drawable.ic_visibility
+            ),
+            contentDescription = if (hidden) "Hiện số tiền" else "Ẩn số tiền",
+            tint = TextPrimary,
+        )
+    }
+}
 
 @Composable
 fun SectionCard(
@@ -203,9 +232,14 @@ fun MoneyTextField(
     label: String,
     errorText: String? = null,
     testTag: String = "money_input",
+    allowCalculator: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val transformation = remember { VndVisualTransformation() }
+    val hideAmounts = LocalHideAmounts.current
+    val singleTransformation = remember { VndVisualTransformation() }
+    val exprTransformation = remember { VndExpressionVisualTransformation() }
+    val transformation = if (allowCalculator) exprTransformation else singleTransformation
+
     var fieldValue by remember {
         mutableStateOf(
             TextFieldValue(text = digitsValue, selection = TextRange(digitsValue.length))
@@ -215,16 +249,39 @@ fun MoneyTextField(
         fieldValue = TextFieldValue(text = digitsValue, selection = TextRange(digitsValue.length))
     }
 
+    val evalResult = remember(digitsValue, allowCalculator) {
+        if (allowCalculator) evaluateMoneyExpression(digitsValue) else MoneyExprEval.Empty
+    }
+    val calcPreviewText = when (evalResult) {
+        is MoneyExprEval.Valid -> if (evalResult.hasOperators) {
+            "= ${displayMoney(evalResult.value, hideAmounts)}"
+        } else null
+        else -> null
+    }
+    val calcErrorText = if (allowCalculator && evalResult is MoneyExprEval.Invalid && hasCalcOperator(digitsValue)) {
+        evalResult.message
+    } else null
+    val effectiveError = errorText ?: calcErrorText
+
     Column(modifier = Modifier.fillMaxWidth()) {
         OutlinedTextField(
             value = fieldValue,
             onValueChange = { incoming ->
-                val filtered = incoming.text.filter { it.isDigit() }.take(12)
-                val nextCursor = incoming.selection.end
-                    .coerceIn(0, incoming.text.length)
-                    .let { end -> incoming.text.take(end).count { it.isDigit() }.coerceAtMost(filtered.length) }
-                fieldValue = TextFieldValue(text = filtered, selection = TextRange(nextCursor))
-                onDigitsChange(filtered)
+                if (allowCalculator) {
+                    val filtered = sanitizeMoneyExpression(incoming.text)
+                    val cursorRaw = incoming.selection.end.coerceIn(0, incoming.text.length)
+                    val beforeRaw = sanitizeMoneyExpression(incoming.text.take(cursorRaw))
+                    val nextCursor = beforeRaw.length.coerceIn(0, filtered.length)
+                    fieldValue = TextFieldValue(text = filtered, selection = TextRange(nextCursor))
+                    onDigitsChange(filtered)
+                } else {
+                    val filtered = incoming.text.filter { it.isDigit() }.take(12)
+                    val nextCursor = incoming.selection.end
+                        .coerceIn(0, incoming.text.length)
+                        .let { end -> incoming.text.take(end).count { it.isDigit() }.coerceAtMost(filtered.length) }
+                    fieldValue = TextFieldValue(text = filtered, selection = TextRange(nextCursor))
+                    onDigitsChange(filtered)
+                }
             },
             label = { Text(text = label, style = MaterialTheme.typography.bodyMedium) },
             placeholder = { Text(text = "0", color = TextSecondary) },
@@ -242,10 +299,23 @@ fun MoneyTextField(
             visualTransformation = transformation,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             singleLine = true,
-            isError = errorText != null,
-            supportingText = if (errorText != null) {
-                { Text(text = errorText, color = ExpenseRed, style = MaterialTheme.typography.bodyMedium) }
-            } else null,
+            isError = effectiveError != null,
+            supportingText = when {
+                effectiveError != null -> {
+                    { Text(text = effectiveError, color = ExpenseRed, style = MaterialTheme.typography.bodyMedium) }
+                }
+                calcPreviewText != null -> {
+                    {
+                        Text(
+                            text = calcPreviewText,
+                            color = BrandPrimary,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.testTag("${testTag}_calc_preview"),
+                        )
+                    }
+                }
+                else -> null
+            },
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = BrandPrimary,
@@ -266,12 +336,49 @@ fun MoneyTextField(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            if (allowCalculator) {
+                listOf('+' to "add", '−' to "sub").forEach { (opChar, tagSuffix) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            val updated = appendCalcOperator(digitsValue, opChar)
+                            fieldValue = TextFieldValue(text = updated, selection = TextRange(updated.length))
+                            onDigitsChange(updated)
+                        },
+                        label = {
+                            Text(
+                                text = opChar.toString(),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = BrandPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = BrandPrimaryContainer,
+                            labelColor = BrandPrimary,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = BrandPrimary.copy(alpha = 0.4f),
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("${testTag}_op_$tagSuffix"),
+                    )
+                }
+            }
             MoneyChip.entries.forEach { chip ->
                 val isClear = chip == MoneyChip.CLEAR
                 FilterChip(
                     selected = false,
                     onClick = {
-                        val updated = applyMoneyChip(digitsValue, chip)
+                        val updated = if (allowCalculator) {
+                            applyMoneyChipToExpression(digitsValue, chip)
+                        } else {
+                            applyMoneyChip(digitsValue, chip)
+                        }
                         fieldValue = TextFieldValue(text = updated, selection = TextRange(updated.length))
                         onDigitsChange(updated)
                     },
@@ -446,7 +553,8 @@ fun TransactionRow(
     verticalPaddingDp: Int = 8,
     modifier: Modifier = Modifier,
 ) {
-    val amountColor = if (tx.txType.isPositive) IncomeGreen else ExpenseRed
+    val hideAmounts = LocalHideAmounts.current
+    val amountColor = if (hideAmounts) TextPrimary else if (tx.txType.isPositive) IncomeGreen else ExpenseRed
     val clickMod = if (onClick != null) {
         Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -483,7 +591,7 @@ fun TransactionRow(
         Spacer(modifier = Modifier.width(12.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                text = formatSigned(tx.signed),
+                text = displaySigned(tx.signed, hideAmounts),
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = amountColor,
                 maxLines = 1,

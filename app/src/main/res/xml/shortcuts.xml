@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_add"
+        android:shortcutId="shortcut_add_chi"
+        android:shortcutLongLabel="@string/shortcut_add_chi_long"
+        android:shortcutShortLabel="@string/shortcut_add_chi_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.vinho.mrxpkq">
+            <extra
+                android:name="extra_shortcut_tx_type"
+                android:value="CHI" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_add"
+        android:shortcutId="shortcut_add_thu"
+        android:shortcutLongLabel="@string/shortcut_add_thu_long"
+        android:shortcutShortLabel="@string/shortcut_add_thu_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.vinho.mrxpkq">
+            <extra
+                android:name="extra_shortcut_tx_type"
+                android:value="THU" />
+        </intent>
+    </shortcut>
+</shortcuts>

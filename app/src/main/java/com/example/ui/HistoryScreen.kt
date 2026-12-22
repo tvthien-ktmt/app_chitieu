@@ -23,6 +23,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -49,9 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.MainUiState
 import com.example.R
+import com.example.logic.displaySigned
 import com.example.logic.filterTransactions
 import com.example.logic.formatDateVn
-import com.example.logic.formatSigned
 import com.example.logic.groupTransactionsByDate
 import com.example.model.HistoryFilter
 import com.example.model.Transaction
@@ -73,8 +74,11 @@ fun HistoryScreen(
     onJumpToCurrentMonth: () -> Unit,
     onRetry: () -> Unit,
     onTransactionClick: (Transaction) -> Unit,
+    onOpenMultiSearch: () -> Unit,
+    onOpenCalendar: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hideAmounts = LocalHideAmounts.current
     val listState = rememberLazyListState()
     var selectedFilterName by rememberSaveable { mutableStateOf(HistoryFilter.ALL.name) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -96,13 +100,22 @@ fun HistoryScreen(
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "month_selector") {
-            MonthSelector(
-                month = state.selectedMonth,
-                onPrevious = onPreviousMonth,
-                onNext = onNextMonth,
-                onTitleClick = onJumpToCurrentMonth,
-                modifier = Modifier.padding(bottom = 12.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                MonthSelector(
+                    month = state.selectedMonth,
+                    onPrevious = onPreviousMonth,
+                    onNext = onNextMonth,
+                    onTitleClick = onJumpToCurrentMonth,
+                    modifier = Modifier.weight(1f),
+                )
+                HideAmountsButton()
+            }
         }
 
         if (state.hasPendingWrites) {
@@ -195,6 +208,56 @@ fun HistoryScreen(
                         .padding(top = 8.dp)
                         .testTag("history_search_input"),
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenMultiSearch,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("open_multi_search_button"),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_search),
+                            contentDescription = null,
+                            tint = BrandPrimary,
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Tìm nhiều tháng",
+                            color = BrandPrimary,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenCalendar,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_calendar_button"),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_calendar),
+                            contentDescription = null,
+                            tint = BrandPrimary,
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Lịch",
+                            color = BrandPrimary,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
 
@@ -246,12 +309,13 @@ fun HistoryScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             val groupColor = when {
+                                hideAmounts -> TextSecondary
                                 group.totalSigned > 0 -> IncomeGreen
                                 group.totalSigned < 0 -> ExpenseRed
                                 else -> TextSecondary
                             }
                             Text(
-                                text = formatSigned(group.totalSigned),
+                                text = displaySigned(group.totalSigned, hideAmounts),
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                 ),
@@ -276,6 +340,7 @@ fun HistoryScreen(
                             bottomStart = if (isLast) 16.dp else 0.dp,
                             bottomEnd = if (isLast) 16.dp else 0.dp,
                         )
+                        val groupBorderColor = DividerColor
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -291,7 +356,7 @@ fun HistoryScreen(
                                     when {
                                         isFirst && isLast -> {
                                             drawRoundRect(
-                                                color = DividerColor,
+                                                color = groupBorderColor,
                                                 topLeft = Offset(half, half),
                                                 size = Size(size.width - strokePx, size.height - strokePx),
                                                 cornerRadius = CornerRadius(r, r),
@@ -317,7 +382,7 @@ fun HistoryScreen(
                                                 )
                                                 lineTo(size.width - half, size.height)
                                             }
-                                            drawPath(path, color = DividerColor, style = Stroke(width = strokePx))
+                                            drawPath(path, color = groupBorderColor, style = Stroke(width = strokePx))
                                         }
                                         isLast -> {
                                             val path = Path().apply {
@@ -338,17 +403,17 @@ fun HistoryScreen(
                                                 )
                                                 lineTo(size.width - half, 0f)
                                             }
-                                            drawPath(path, color = DividerColor, style = Stroke(width = strokePx))
+                                            drawPath(path, color = groupBorderColor, style = Stroke(width = strokePx))
                                         }
                                         else -> {
                                             drawLine(
-                                                color = DividerColor,
+                                                color = groupBorderColor,
                                                 start = Offset(half, 0f),
                                                 end = Offset(half, size.height),
                                                 strokeWidth = strokePx,
                                             )
                                             drawLine(
-                                                color = DividerColor,
+                                                color = groupBorderColor,
                                                 start = Offset(size.width - half, 0f),
                                                 end = Offset(size.width - half, size.height),
                                                 strokeWidth = strokePx,

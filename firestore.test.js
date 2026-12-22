@@ -544,3 +544,304 @@ test("Templates, recurring, and debts enforce schema and owner isolation", async
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("debts").get());
   await assertSucceeds(debtCol.doc("debt_1").delete());
 });
+
+test("Goals enforce schema, FieldValue.increment bounds, and owner isolation", async () => {
+  const paths = [require.resolve("@firebase/rules-unit-testing")];
+  const firebase = require(require.resolve("firebase/compat/app", { paths })).default;
+  require(require.resolve("firebase/compat/firestore", { paths }));
+  const inc = (n) => firebase.firestore.FieldValue.increment(n);
+
+  const aliceDb = ownerDb();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, OTHER_EMAIL_TOKEN).firestore();
+  const goalsCol = aliceDb.collection("users").doc(ALICE_UID).collection("goals");
+
+  await assertSucceeds(
+    goalsCol.doc("g_1").set({
+      name: "Mua laptop",
+      target: 15000000,
+      saved: 0,
+      deadline: "2027-06-30",
+      createdAt: 1797910040000,
+    })
+  );
+  await assertSucceeds(goalsCol.doc("g_1").update({ saved: inc(1000000) }));
+  await assertSucceeds(goalsCol.doc("g_1").update({ saved: inc(-400000) }));
+  await assertFails(goalsCol.doc("g_1").update({ saved: inc(-700000) })); // negative result
+  await assertSucceeds(goalsCol.doc("g_1").update({ saved: inc(-600000) })); // back to 0
+  await assertFails(goalsCol.doc("g_1").update({ saved: inc(-1) })); // < 0
+  await assertFails(
+    goalsCol.doc("g_bad_max").set({
+      name: "Quá lớn",
+      target: 1000000000000,
+      saved: 0,
+      deadline: "",
+      createdAt: 0,
+    })
+  );
+  await assertFails(
+    goalsCol.doc("g_bad_deadline").set({
+      name: "Sai hạn",
+      target: 1000000,
+      saved: 0,
+      deadline: "30/06/2027",
+      createdAt: 0,
+    })
+  );
+  await assertFails(
+    goalsCol.doc("g_1").update({ name: "Sửa", createdAt: 999 })
+  );
+  await assertSucceeds(goalsCol.doc("g_1").update({ name: "Mua laptop mới", deadline: "" }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("goals").get());
+  await assertSucceeds(goalsCol.doc("g_1").delete());
+});
+
+test("Category limits enforce CHI-only keys, int bounds, and owner isolation", async () => {
+  const aliceDb = ownerDb();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, OTHER_EMAIL_TOKEN).firestore();
+  const settingsRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("settings")
+    .doc("categoryLimits");
+
+  // Valid create and read
+  await assertSucceeds(
+    settingsRef.set({
+      limits: {
+        "Ăn uống": 100000,
+        "Đi lại": 500000,
+        "Khác": 200000,
+      },
+    })
+  );
+  await assertSucceeds(settingsRef.get());
+
+  // Valid update including empty map
+  await assertSucceeds(settingsRef.set({ limits: { "Ăn uống": 150000 } }));
+  await assertSucceeds(settingsRef.set({ limits: {} }));
+
+  // Reject non-CHI category key (e.g. THU or business or arbitrary)
+  await assertFails(settingsRef.set({ limits: { "Lương": 5000000 } }));
+  await assertFails(settingsRef.set({ limits: { "Kinh doanh": 500000 } }));
+  await assertFails(settingsRef.set({ limits: { "Unknown": 50000 } }));
+
+  // Reject zero, negative, string, or exceeding max bound
+  await assertFails(settingsRef.set({ limits: { "Ăn uống": 0 } }));
+  await assertFails(settingsRef.set({ limits: { "Ăn uống": -1000 } }));
+  await assertFails(settingsRef.set({ limits: { "Ăn uống": "100000" } }));
+  await assertFails(settingsRef.set({ limits: { "Ăn uống": 1000000000000 } }));
+
+  // Reject extra top-level fields or wrong type
+  await assertFails(settingsRef.set({ limits: {}, extra: true }));
+  await assertFails(settingsRef.set({ limits: [] }));
+  await assertFails(settingsRef.set({}));
+
+  // Cross-user denied
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("settings")
+      .doc("categoryLimits")
+      .get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("settings")
+      .doc("categoryLimits")
+      .set({ limits: { "Ăn uống": 1000 } })
+  );
+
+  // Owner can delete categoryLimits (while profile remains undeletable)
+  await assertSucceeds(settingsRef.delete());
+});
+
+test("Custom categories, payday, emergencyFund, and streak enforce validation and owner isolation", async () => {
+  const aliceDb = ownerDb();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, OTHER_EMAIL_TOKEN).firestore();
+  const settings = aliceDb.collection("users").doc(ALICE_UID).collection("settings");
+
+  // Categories
+  const defaultChi = [
+    "Ăn uống", "Đi lại", "Nhà trọ", "Hóa đơn", "Học tập",
+    "Mua sắm", "Giải trí", "Sức khỏe", "Khác", "Cà phê",
+  ];
+  const defaultThu = ["Tiền đầu tháng", "Lương", "Gia đình cho", "Thưởng", "Khác"];
+  await assertSucceeds(
+    settings.doc("categories").set({
+      thu: defaultThu,
+      chi: defaultChi,
+      hidden: ["Giải trí"],
+    })
+  );
+  // Category limit accepts custom CHI category once present in settings/categories.chi
+  await assertSucceeds(
+    settings.doc("categoryLimits").set({ limits: { "Cà phê": 300000 } })
+  );
+  await assertFails(
+    settings.doc("categoryLimits").set({ limits: { "Không tồn tại": 300000 } })
+  );
+  // Locked categories cannot be hidden or removed
+  await assertFails(
+    settings.doc("categories").set({ thu: defaultThu, chi: defaultChi, hidden: ["Khác"] })
+  );
+  await assertFails(
+    settings.doc("categories").set({ thu: ["Khác"], chi: defaultChi, hidden: [] })
+  );
+  await assertFails(settings.doc("categories").delete());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("settings").doc("categories").get()
+  );
+
+  // Payday
+  await assertSucceeds(settings.doc("payday").set({ day: 25 }));
+  await assertSucceeds(settings.doc("payday").update({ day: 31 }));
+  await assertFails(settings.doc("payday").set({ day: 0 }));
+  await assertFails(settings.doc("payday").set({ day: 32 }));
+  await assertFails(settings.doc("payday").set({ day: "25" }));
+  await assertFails(settings.doc("payday").set({ day: 25, extra: 1 }));
+  await assertSucceeds(settings.doc("payday").delete());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("settings").doc("payday").get()
+  );
+
+  // Emergency Fund
+  await assertSucceeds(
+    settings.doc("emergencyFund").set({ mode: "GOAL", goalId: "g_1", manualAmount: 0 })
+  );
+  await assertSucceeds(
+    settings.doc("emergencyFund").update({ mode: "MANUAL", goalId: "", manualAmount: 10000000 })
+  );
+  await assertFails(
+    settings.doc("emergencyFund").set({ mode: "INVALID", goalId: "", manualAmount: 0 })
+  );
+  await assertFails(
+    settings.doc("emergencyFund").set({ mode: "MANUAL", goalId: "", manualAmount: -1 })
+  );
+  await assertSucceeds(settings.doc("emergencyFund").delete());
+
+  // Streak
+  await assertSucceeds(
+    settings.doc("streak").set({ categories: ["Giải trí", "Mua sắm"], bestDays: 5 })
+  );
+  await assertSucceeds(
+    settings.doc("streak").update({ bestDays: 12 })
+  );
+  await assertFails(
+    settings.doc("streak").set({ categories: "Giải trí", bestDays: 0 })
+  );
+  await assertFails(
+    settings.doc("streak").set({ categories: [], bestDays: -1 })
+  );
+  await assertSucceeds(settings.doc("streak").delete());
+});
+
+test("Wishlist enforces schema, immutable createdAt, and owner isolation", async () => {
+  const aliceDb = ownerDb();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, OTHER_EMAIL_TOKEN).firestore();
+  const wishlist = aliceDb.collection("users").doc(ALICE_UID).collection("wishlist");
+
+  await assertSucceeds(
+    wishlist.doc("w_1").set({
+      name: "Tai nghe mới",
+      price: 1200000,
+      createdAt: 1797910050000,
+      bought: false,
+    })
+  );
+  await assertSucceeds(
+    wishlist.doc("w_1").update({ name: "Tai nghe Sony", price: 1500000, bought: true })
+  );
+  await assertFails(wishlist.doc("w_1").update({ createdAt: 123 }));
+  await assertFails(
+    wishlist.doc("w_bad_name").set({ name: "", price: 1000, createdAt: 0, bought: false })
+  );
+  await assertFails(
+    wishlist.doc("w_bad_price").set({ name: "A", price: 0, createdAt: 0, bought: false })
+  );
+  await assertFails(
+    wishlist.doc("w_bad_len").set({ name: "x".repeat(61), price: 1000, createdAt: 0, bought: false })
+  );
+  await assertFails(
+    wishlist.doc("w_extra").set({ name: "A", price: 1000, createdAt: 0, bought: false, extra: true })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("wishlist").get()
+  );
+  await assertSucceeds(wishlist.doc("w_1").delete());
+});
+
+test("Capital entries enforce schema, immutable createdAt, and owner isolation", async () => {
+  const aliceDb = ownerDb();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, OTHER_EMAIL_TOKEN).firestore();
+  const capital = aliceDb.collection("users").doc(ALICE_UID).collection("capital");
+
+  // Valid VON and RUT create
+  await assertSucceeds(
+    capital.doc("cap_1").set({
+      type: "VON",
+      amount: 500000,
+      date: "2026-12-22",
+      note: "Bỏ vốn nhập hàng",
+      createdAt: 1797910060000,
+    })
+  );
+  await assertSucceeds(
+    capital.doc("cap_2").set({
+      type: "RUT",
+      amount: 100000,
+      date: "2026-12-23",
+      note: "",
+      createdAt: 1797910061000,
+    })
+  );
+  await assertSucceeds(capital.doc("cap_1").get());
+  await assertSucceeds(capital.get());
+
+  // Valid update (createdAt unchanged)
+  await assertSucceeds(
+    capital.doc("cap_1").update({ type: "VON", amount: 600000, date: "2026-12-22", note: "Cập nhật" })
+  );
+
+  // Reject mutating createdAt
+  await assertFails(capital.doc("cap_1").update({ createdAt: 123 }));
+
+  // Reject invalid type, amount, date, note length, extra field
+  await assertFails(
+    capital.doc("cap_bad_type").set({ type: "LAI", amount: 10000, date: "2026-12-22", note: "", createdAt: 0 })
+  );
+  await assertFails(
+    capital.doc("cap_zero").set({ type: "VON", amount: 0, date: "2026-12-22", note: "", createdAt: 0 })
+  );
+  await assertFails(
+    capital.doc("cap_neg").set({ type: "RUT", amount: -5000, date: "2026-12-22", note: "", createdAt: 0 })
+  );
+  await assertFails(
+    capital.doc("cap_max").set({ type: "VON", amount: 1000000000000, date: "2026-12-22", note: "", createdAt: 0 })
+  );
+  await assertFails(
+    capital.doc("cap_date").set({ type: "VON", amount: 5000, date: "22/12/2026", note: "", createdAt: 0 })
+  );
+  await assertFails(
+    capital.doc("cap_note").set({ type: "VON", amount: 5000, date: "2026-12-22", note: "x".repeat(101), createdAt: 0 })
+  );
+  await assertFails(
+    capital.doc("cap_extra").set({ type: "VON", amount: 5000, date: "2026-12-22", note: "", createdAt: 0, signed: 5000 })
+  );
+
+  // Reject non-owner
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("capital").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("capital").doc("cap_bob").set({
+      type: "VON", amount: 5000, date: "2026-12-22", note: "", createdAt: 0,
+    })
+  );
+
+  // Owner can delete
+  await assertSucceeds(capital.doc("cap_1").delete());
+  await assertSucceeds(capital.doc("cap_2").delete());
+});
+
+

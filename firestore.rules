@@ -39,7 +39,7 @@ service cloud.firestore {
 
     function isValidTransaction(data) {
       return data.keys().hasAll(['type', 'amount', 'signed', 'category', 'note', 'date']) &&
-             data.keys().hasOnly(['type', 'amount', 'signed', 'category', 'note', 'date', 'createdAt']) &&
+             data.keys().hasOnly(['type', 'amount', 'signed', 'category', 'note', 'date', 'createdAt', 'revenue', 'cost']) &&
              data.type in ['THU', 'CHI', 'LAI', 'LO'] &&
              data.amount is int &&
              data.amount >= 1 &&
@@ -57,7 +57,86 @@ service cloud.firestore {
              data.note.size() <= 100 &&
              data.date is string &&
              data.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$') &&
-             (!('createdAt' in data) || (data.createdAt is int && data.createdAt >= 0));
+             (!('createdAt' in data) || (data.createdAt is int && data.createdAt >= 0)) &&
+             (
+               (!('revenue' in data) && !('cost' in data)) ||
+               (
+                 ('revenue' in data) &&
+                 ('cost' in data) &&
+                 data.type in ['LAI', 'LO'] &&
+                 data.revenue is int &&
+                 data.revenue >= 0 &&
+                 data.revenue <= 999999999999 &&
+                 data.cost is int &&
+                 data.cost >= 0 &&
+                 data.cost <= 999999999999 &&
+                 (
+                   (data.type == 'LAI' && data.revenue > data.cost && data.amount == data.revenue - data.cost) ||
+                   (data.type == 'LO' && data.cost > data.revenue && data.amount == data.cost - data.revenue)
+                 )
+               )
+             );
+    }
+
+    function isValidTemplate(data) {
+      return data.keys().hasAll(['name', 'type', 'amount', 'category', 'createdAt']) &&
+             data.keys().hasOnly(['name', 'type', 'amount', 'category', 'createdAt']) &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 30 &&
+             data.type in ['THU', 'CHI'] &&
+             data.amount is int &&
+             data.amount >= 1 &&
+             data.amount <= 999999999999 &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 50 &&
+             data.createdAt is int &&
+             data.createdAt >= 0;
+    }
+
+    function isValidRecurring(data) {
+      return data.keys().hasAll(['name', 'type', 'amount', 'category', 'dayOfMonth', 'lastDoneMonth']) &&
+             data.keys().hasOnly(['name', 'type', 'amount', 'category', 'dayOfMonth', 'lastDoneMonth']) &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 30 &&
+             data.type in ['THU', 'CHI'] &&
+             data.amount is int &&
+             data.amount >= 1 &&
+             data.amount <= 999999999999 &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 50 &&
+             data.dayOfMonth is int &&
+             data.dayOfMonth >= 1 &&
+             data.dayOfMonth <= 31 &&
+             data.lastDoneMonth is string &&
+             (data.lastDoneMonth == '' || data.lastDoneMonth.matches('^[0-9]{4}-(0[1-9]|1[0-2])$'));
+    }
+
+    function isValidDebt(data) {
+      return data.keys().hasAll(['direction', 'person', 'amount', 'note', 'date', 'paid', 'createdAt']) &&
+             data.keys().hasOnly(['direction', 'person', 'amount', 'note', 'date', 'paid', 'paidDate', 'createdAt']) &&
+             data.direction in ['THEY_OWE', 'I_OWE'] &&
+             data.person is string &&
+             data.person.size() >= 1 &&
+             data.person.size() <= 40 &&
+             data.amount is int &&
+             data.amount >= 1 &&
+             data.amount <= 999999999999 &&
+             data.note is string &&
+             data.note.size() <= 100 &&
+             data.date is string &&
+             data.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$') &&
+             data.paid is bool &&
+             (
+               (!data.paid && !('paidDate' in data)) ||
+               (data.paid && ('paidDate' in data) && data.paidDate is string &&
+                data.paidDate.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'))
+             ) &&
+             data.createdAt is int &&
+             data.createdAt >= 0;
     }
 
     function isValidLimit(data) {
@@ -86,8 +165,50 @@ service cloud.firestore {
                        isValidId(txId) &&
                        isValidTransaction(incoming()) &&
                        incoming().diff(existing()).affectedKeys()
-                         .hasOnly(['type', 'amount', 'signed', 'category', 'note', 'date']);
+                         .hasOnly(['type', 'amount', 'signed', 'category', 'note', 'date', 'revenue', 'cost']);
       allow delete: if isOwner(userId) && isValidId(txId);
+    }
+
+    match /users/{userId}/templates/{tplId} {
+      allow get: if isOwner(userId) && isValidId(tplId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(tplId) &&
+                       isValidTemplate(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(tplId) &&
+                       isValidTemplate(incoming()) &&
+                       incoming().diff(existing()).affectedKeys()
+                         .hasOnly(['name', 'type', 'amount', 'category']);
+      allow delete: if isOwner(userId) && isValidId(tplId);
+    }
+
+    match /users/{userId}/recurring/{recId} {
+      allow get: if isOwner(userId) && isValidId(recId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(recId) &&
+                       isValidRecurring(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(recId) &&
+                       isValidRecurring(incoming()) &&
+                       incoming().diff(existing()).affectedKeys()
+                         .hasOnly(['name', 'type', 'amount', 'category', 'dayOfMonth', 'lastDoneMonth']);
+      allow delete: if isOwner(userId) && isValidId(recId);
+    }
+
+    match /users/{userId}/debts/{debtId} {
+      allow get: if isOwner(userId) && isValidId(debtId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(debtId) &&
+                       isValidDebt(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(debtId) &&
+                       isValidDebt(incoming()) &&
+                       incoming().diff(existing()).affectedKeys()
+                         .hasOnly(['direction', 'person', 'amount', 'note', 'date', 'paid', 'paidDate']);
+      allow delete: if isOwner(userId) && isValidId(debtId);
     }
 
     match /users/{userId}/limits/{monthId} {

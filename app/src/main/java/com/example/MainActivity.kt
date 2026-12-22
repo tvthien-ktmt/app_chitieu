@@ -19,8 +19,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AuthRepository
+import com.example.data.ExtraRepository
 import com.example.data.FirestoreProvider
 import com.example.data.MoneyRepository
+import com.example.reminder.ReminderManager
 import com.example.ui.AuthScreen
 import com.example.ui.MainScreen
 import com.example.ui.UnauthorizedScreen
@@ -78,6 +80,7 @@ private fun ViNhoApp(
         if (!isAllowedOwner) {
             UnauthorizedScreen(
                 onSignOut = {
+                    ReminderManager.cancel(context)
                     scope.launch {
                         authRepository.signOut(context)
                     }
@@ -94,7 +97,9 @@ private fun ViNhoApp(
                             val db = FirestoreProvider.get(databaseId)
                             MainViewModel(
                                 repository = MoneyRepository(db),
+                                extraRepository = ExtraRepository(db),
                                 currentUserId = user.uid,
+                                onEntryRecorded = { ReminderManager.markEntryToday(app) },
                             )
                         }
                     },
@@ -103,8 +108,8 @@ private fun ViNhoApp(
                     viewModel = viewModel,
                     email = user.email,
                     onSignOut = {
-                        // Cancel listeners before revoking auth so old listeners don't race with sign-out.
                         viewModel.shutdown()
+                        ReminderManager.cancel(context)
                         scope.launch {
                             authRepository.signOut(context)
                         }

@@ -12,6 +12,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.AggregateField
 import com.google.firebase.firestore.AggregateSource
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
@@ -246,6 +247,8 @@ class MoneyRepository(
         category: String,
         note: String,
         dateIso: String,
+        revenue: Long? = null,
+        cost: Long? = null,
         onSuccess: () -> Unit,
         onFailure: () -> Unit,
     ) {
@@ -268,29 +271,39 @@ class MoneyRepository(
         val docPath = "users/$userId/transactions/$txId"
         val docRef = transactionsCol(userId).document(txId)
 
+        val hasRevCost = type.isBusiness && revenue != null && cost != null
         val task = if (isEdit) {
-            docRef.update(
-                mapOf(
-                    "type" to type.code,
-                    "amount" to amount,
-                    "signed" to signed,
-                    "category" to safeCategory,
-                    "note" to safeNote,
-                    "date" to dateIso,
-                )
+            val payload = mutableMapOf<String, Any>(
+                "type" to type.code,
+                "amount" to amount,
+                "signed" to signed,
+                "category" to safeCategory,
+                "note" to safeNote,
+                "date" to dateIso,
             )
+            if (hasRevCost) {
+                payload["revenue"] = revenue!!
+                payload["cost"] = cost!!
+            } else if (type.isBusiness) {
+                payload["revenue"] = FieldValue.delete()
+                payload["cost"] = FieldValue.delete()
+            }
+            docRef.update(payload)
         } else {
-            docRef.set(
-                mapOf(
-                    "type" to type.code,
-                    "amount" to amount,
-                    "signed" to signed,
-                    "category" to safeCategory,
-                    "note" to safeNote,
-                    "date" to dateIso,
-                    "createdAt" to System.currentTimeMillis(),
-                )
+            val payload = mutableMapOf<String, Any>(
+                "type" to type.code,
+                "amount" to amount,
+                "signed" to signed,
+                "category" to safeCategory,
+                "note" to safeNote,
+                "date" to dateIso,
+                "createdAt" to System.currentTimeMillis(),
             )
+            if (hasRevCost) {
+                payload["revenue"] = revenue!!
+                payload["cost"] = cost!!
+            }
+            docRef.set(payload)
         }
 
         task

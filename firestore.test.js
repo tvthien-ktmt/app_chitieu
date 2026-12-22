@@ -19,6 +19,13 @@ function ownerDb() {
   return testEnv.authenticatedContext(ALICE_UID, OWNER_TOKEN).firestore();
 }
 
+function getFieldValueDelete() {
+  const paths = [require.resolve("@firebase/rules-unit-testing")];
+  const firebase = require(require.resolve("firebase/compat/app", { paths })).default;
+  require(require.resolve("firebase/compat/firestore", { paths }));
+  return firebase.firestore.FieldValue.delete();
+}
+
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
 ).split(":");
@@ -368,4 +375,172 @@ test("Non-owner email and unverified owner email are strictly denied", async () 
         .set({ name: "Hacker" })
     );
   }
+});
+
+test("Business transactions validate optional revenue and cost fields cleanly", async () => {
+  const deleteSentinel = getFieldValueDelete();
+  const aliceDb = ownerDb();
+  const txCol = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("transactions");
+
+  // Profit with revenue & cost
+  await assertSucceeds(
+    txCol.doc("biz_rev_1").set({
+      type: "LAI",
+      amount: 200000,
+      signed: 200000,
+      category: "Kinh doanh",
+      note: "Bán hàng",
+      date: "2026-12-22",
+      revenue: 500000,
+      cost: 300000,
+      createdAt: 1797910010000,
+    })
+  );
+
+  // Switch to loss updating revenue & cost
+  await assertSucceeds(
+    txCol.doc("biz_rev_1").update({
+      type: "LO",
+      amount: 100000,
+      signed: -100000,
+      category: "Kinh doanh",
+      note: "Bán hàng",
+      date: "2026-12-22",
+      revenue: 500000,
+      cost: 600000,
+    })
+  );
+
+  // Switch back to direct mode by deleting revenue & cost
+  await assertSucceeds(
+    txCol.doc("biz_rev_1").update({
+      type: "LAI",
+      amount: 50000,
+      signed: 50000,
+      category: "Kinh doanh",
+      note: "Bán hàng",
+      date: "2026-12-22",
+      revenue: deleteSentinel,
+      cost: deleteSentinel,
+    })
+  );
+
+  // Reject mismatched amount vs revenue/cost
+  await assertFails(
+    txCol.doc("biz_bad_math").set({
+      type: "LAI",
+      amount: 100000,
+      signed: 100000,
+      category: "Kinh doanh",
+      note: "",
+      date: "2026-12-22",
+      revenue: 500000,
+      cost: 300000,
+    })
+  );
+
+  // Reject only revenue without cost
+  await assertFails(
+    txCol.doc("biz_only_rev").set({
+      type: "LAI",
+      amount: 100000,
+      signed: 100000,
+      category: "Kinh doanh",
+      note: "",
+      date: "2026-12-22",
+      revenue: 100000,
+    })
+  );
+
+  // Reject revenue/cost on THU/CHI
+  await assertFails(
+    txCol.doc("chi_with_rev").set({
+      type: "CHI",
+      amount: 100000,
+      signed: -100000,
+      category: "Ăn uống",
+      note: "",
+      date: "2026-12-22",
+      revenue: 0,
+      cost: 100000,
+    })
+  );
+
+  // Reject break-even
+  await assertFails(
+    txCol.doc("biz_even").set({
+      type: "LAI",
+      amount: 1,
+      signed: 1,
+      category: "Kinh doanh",
+      note: "",
+      date: "2026-12-22",
+      revenue: 100000,
+      cost: 100000,
+    })
+  );
+});
+
+test("Templates, recurring, and debts enforce schema and owner isolation", async () => {
+  const deleteSentinel = getFieldValueDelete();
+  const aliceDb = ownerDb();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, OTHER_EMAIL_TOKEN).firestore();
+  const tplCol = aliceDb.collection("users").doc(ALICE_UID).collection("templates");
+  const recCol = aliceDb.collection("users").doc(ALICE_UID).collection("recurring");
+  const debtCol = aliceDb.collection("users").doc(ALICE_UID).collection("debts");
+
+  // Templates valid + invalid
+  await assertSucceeds(
+    tplCol.doc("tpl_1").set({
+      name: "Ăn sáng",
+      type: "CHI",
+      amount: 25000,
+      category: "Ăn uống",
+      createdAt: 1797910020000,
+    })
+  );
+  await assertSucceeds(tplCol.doc("tpl_1").update({ name: "Cà phê", type: "CHI", amount: 30000, category: "Ăn uống" }));
+  await assertFails(tplCol.doc("tpl_bad_type").set({ name: "X", type: "LAI", amount: 1000, category: "Khác", createdAt: 0 }));
+  await assertFails(tplCol.doc("tpl_long").set({ name: "a".repeat(31), type: "CHI", amount: 1000, category: "Khác", createdAt: 0 }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("templates").get());
+  await assertSucceeds(tplCol.doc("tpl_1").delete());
+
+  // Recurring valid + invalid
+  await assertSucceeds(
+    recCol.doc("rec_1").set({
+      name: "Tiền trọ",
+      type: "CHI",
+      amount: 2000000,
+      category: "Nhà trọ",
+      dayOfMonth: 1,
+      lastDoneMonth: "",
+    })
+  );
+  await assertSucceeds(recCol.doc("rec_1").update({ lastDoneMonth: "2026-12" }));
+  await assertFails(recCol.doc("rec_bad_day").set({ name: "X", type: "CHI", amount: 1000, category: "Khác", dayOfMonth: 32, lastDoneMonth: "" }));
+  await assertFails(recCol.doc("rec_bad_month").set({ name: "X", type: "CHI", amount: 1000, category: "Khác", dayOfMonth: 5, lastDoneMonth: "12/2026" }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("recurring").get());
+  await assertSucceeds(recCol.doc("rec_1").delete());
+
+  // Debts valid + paid/unpaid toggle + invalid
+  await assertSucceeds(
+    debtCol.doc("debt_1").set({
+      direction: "THEY_OWE",
+      person: "Lan",
+      amount: 100000,
+      note: "Ứng tiền cơm",
+      date: "2026-12-20",
+      paid: false,
+      createdAt: 1797910030000,
+    })
+  );
+  await assertSucceeds(debtCol.doc("debt_1").update({ paid: true, paidDate: "2026-12-22" }));
+  await assertSucceeds(debtCol.doc("debt_1").update({ paid: false, paidDate: deleteSentinel }));
+  await assertFails(debtCol.doc("debt_bad_paid").set({ direction: "I_OWE", person: "An", amount: 50000, note: "", date: "2026-12-20", paid: true, createdAt: 0 }));
+  await assertFails(debtCol.doc("debt_bad_dir").set({ direction: "OTHER", person: "An", amount: 50000, note: "", date: "2026-12-20", paid: false, createdAt: 0 }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("debts").get());
+  await assertSucceeds(debtCol.doc("debt_1").delete());
 });

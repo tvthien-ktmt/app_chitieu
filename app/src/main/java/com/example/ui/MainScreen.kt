@@ -15,8 +15,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -38,13 +40,13 @@ import com.example.ProfileState
 import com.example.R
 import com.example.model.AppTab
 import com.example.model.Categories
-import kotlinx.coroutines.flow.collectLatest
 import com.example.ui.theme.AppBackground
 import com.example.ui.theme.BrandOnPrimary
 import com.example.ui.theme.BrandPrimary
 import com.example.ui.theme.BrandPrimaryContainer
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.flow.collectLatest
 
 @Composable
 fun MainScreen(
@@ -55,13 +57,12 @@ fun MainScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
-    // Declared before the form early return so tab state & scroll survive opening/closing forms.
     val stateHolder = rememberSaveableStateHolder()
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshCarry()
+                viewModel.onAppResume()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -70,11 +71,17 @@ fun MainScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collectLatest { msg ->
-            snackbarHostState.showSnackbar(msg)
+            val result = snackbarHostState.showSnackbar(
+                message = msg.text,
+                actionLabel = msg.actionLabel,
+                duration = if (msg.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed && msg.undoTxId != null) {
+                viewModel.undoQuickTemplate(msg.undoTxId)
+            }
         }
     }
 
-    // Enter main screen immediately even when offline; prompt only when server confirms no profile exists.
     if (state.profileState == ProfileState.NeedsName) {
         ProfileSetupScreen(
             onSaveName = viewModel::saveProfileName,
@@ -89,7 +96,7 @@ fun MainScreen(
             request = activeForm,
             selectedMonth = state.selectedMonth,
             onClose = viewModel::closeForm,
-            onSave = { txId, isEdit, type, amount, category, note, dateIso ->
+            onSave = { txId, isEdit, type, amount, category, note, dateIso, revenue, cost ->
                 viewModel.saveTransaction(
                     txId = txId,
                     isEdit = isEdit,
@@ -98,6 +105,8 @@ fun MainScreen(
                     category = category,
                     note = note,
                     dateIso = dateIso,
+                    revenue = revenue,
+                    cost = cost,
                     closeAfterTrigger = true,
                 )
             },
@@ -106,7 +115,21 @@ fun MainScreen(
         return
     }
 
-    // System Back on secondary tabs returns to Overview.
+    if (state.isDebtScreenOpen) {
+        DebtScreen(
+            debts = state.debts,
+            isLoaded = state.isDebtsLoaded,
+            errorMessage = state.debtsError,
+            onClose = viewModel::closeDebtScreen,
+            onRetry = viewModel::retryDebts,
+            onSaveDebt = viewModel::saveDebt,
+            onDeleteDebt = viewModel::deleteDebt,
+            onMarkPaid = viewModel::markDebtPaid,
+            onUnmarkPaid = viewModel::unmarkDebtPaid,
+        )
+        return
+    }
+
     BackHandler(enabled = state.selectedTab != AppTab.OVERVIEW) {
         viewModel.selectTab(AppTab.OVERVIEW)
     }
@@ -193,7 +216,15 @@ fun MainScreen(
                         onJumpToCurrentMonth = viewModel::jumpToCurrentMonth,
                         onRetry = viewModel::retryLoad,
                         onRetryCarry = viewModel::refreshCarry,
+                        onRetryPreviousMonth = viewModel::retryPreviousMonth,
                         onTransactionClick = viewModel::openEditForm,
+                        onQuickLogTemplate = viewModel::quickLogTemplate,
+                        onSaveTemplate = { name, type, amount, category ->
+                            viewModel.saveTemplate(null, name, type, amount, category)
+                        },
+                        onConfirmRecurring = viewModel::confirmRecurring,
+                        onSkipRecurring = viewModel::skipRecurringMonth,
+                        onOpenDebtScreen = viewModel::openDebtScreen,
                     )
                     AppTab.HISTORY -> HistoryScreen(
                         state = state,
@@ -209,10 +240,11 @@ fun MainScreen(
                         onNextMonth = viewModel::nextMonth,
                         onJumpToCurrentMonth = viewModel::jumpToCurrentMonth,
                         onRetry = viewModel::retryLoad,
+                        onRetry7Days = viewModel::retryBusiness7Days,
                         onToggleDate = viewModel::toggleBusinessDate,
                         onTransactionClick = viewModel::openEditForm,
                         newQuickId = viewModel::newQuickBusinessId,
-                        onQuickSave = { txId, type, amount, note, dateIso ->
+                        onQuickSave = { txId, type, amount, note, dateIso, revenue, cost ->
                             viewModel.saveTransaction(
                                 txId = txId,
                                 isEdit = false,
@@ -221,6 +253,8 @@ fun MainScreen(
                                 category = Categories.BUSINESS,
                                 note = note,
                                 dateIso = dateIso,
+                                revenue = revenue,
+                                cost = cost,
                                 closeAfterTrigger = false,
                             )
                         },
@@ -234,6 +268,10 @@ fun MainScreen(
                         onSaveLimit = viewModel::saveMonthlyLimit,
                         onSaveProfileName = viewModel::saveProfileName,
                         onRetryProfile = viewModel::retryProfile,
+                        onSaveTemplate = viewModel::saveTemplate,
+                        onDeleteTemplate = viewModel::deleteTemplate,
+                        onSaveRecurring = viewModel::saveRecurring,
+                        onDeleteRecurring = viewModel::deleteRecurring,
                         onSignOut = onSignOut,
                     )
                 }

@@ -50,8 +50,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.logic.computeRevenueCostOutcome
+import com.example.logic.formatMoney
 import com.example.logic.parseMoney
 import com.example.model.Categories
+import com.example.model.RevenueCostOutcome
 import com.example.model.TransactionFormRequest
 import com.example.model.TxType
 import com.example.ui.theme.AppBackground
@@ -64,6 +67,7 @@ import com.example.ui.theme.ExpenseRed
 import com.example.ui.theme.IncomeGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningOrange
 import kotlinx.coroutines.delay
 import java.time.YearMonth
 
@@ -73,14 +77,39 @@ fun TransactionFormScreen(
     request: TransactionFormRequest,
     selectedMonth: YearMonth,
     onClose: () -> Unit,
-    onSave: (txId: String, isEdit: Boolean, type: TxType, amount: Long, category: String, note: String, dateIso: String) -> Unit,
+    onSave: (
+        txId: String,
+        isEdit: Boolean,
+        type: TxType,
+        amount: Long,
+        category: String,
+        note: String,
+        dateIso: String,
+        revenue: Long?,
+        cost: Long?,
+    ) -> Unit,
     onDelete: (txId: String) -> Unit,
 ) {
     BackHandler(onBack = onClose)
 
     val isBusinessEdit = request.isEdit && request.initialType.isBusiness
+    val hasInitialRevCost = request.initialRevenue != null && request.initialCost != null
     val amountFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    // Business mode: 0 = "Doanh thu - Vốn", 1 = "Nhập thẳng lời/lỗ"
+    var bizModeIndex by rememberSaveable(request.txId) {
+        mutableIntStateOf(if (hasInitialRevCost) 0 else 1)
+    }
+    var revenueDigits by rememberSaveable(request.txId) {
+        mutableStateOf(request.initialRevenue?.toString().orEmpty())
+    }
+    var costDigits by rememberSaveable(request.txId) {
+        mutableStateOf(request.initialCost?.toString().orEmpty())
+    }
+    var bizError by rememberSaveable(request.txId) {
+        mutableStateOf<String?>(null)
+    }
 
     var typeIndex by rememberSaveable(request.txId) {
         mutableIntStateOf(
@@ -120,7 +149,6 @@ fun TransactionFormScreen(
         mutableStateOf(false)
     }
 
-    // Auto-focus amount input and show numeric keyboard on Add form open.
     LaunchedEffect(request.txId, request.isEdit) {
         if (!request.isEdit) {
             delay(150L)
@@ -144,6 +172,10 @@ fun TransactionFormScreen(
     } else {
         null
     }
+
+    val parsedRev = parseMoney(revenueDigits)
+    val parsedCost = parseMoney(costDigits)
+    val revCostOutcome = computeRevenueCostOutcome(parsedRev, parsedCost)
 
     Column(
         modifier = Modifier
@@ -182,38 +214,106 @@ fun TransactionFormScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            SegmentedChoiceRow(
-                options = if (isBusinessEdit) {
-                    listOf("Lời" to IncomeGreen, "Lỗ" to ExpenseRed)
+            if (isBusinessEdit) {
+                SegmentedChoiceRow(
+                    options = listOf("Doanh thu - Vốn" to BrandPrimary, "Nhập thẳng lời/lỗ" to BrandPrimary),
+                    selectedIndex = bizModeIndex,
+                    onSelect = {
+                        bizModeIndex = it
+                        bizError = null
+                        amountError = null
+                    },
+                    testTagPrefix = "form_biz_mode",
+                )
+
+                if (bizModeIndex == 0) {
+                    MoneyTextField(
+                        digitsValue = revenueDigits,
+                        onDigitsChange = {
+                            revenueDigits = it
+                            bizError = null
+                        },
+                        label = "Doanh thu",
+                        testTag = "form_revenue_input",
+                    )
+                    MoneyTextField(
+                        digitsValue = costDigits,
+                        onDigitsChange = {
+                            costDigits = it
+                            bizError = null
+                        },
+                        label = "Vốn",
+                        testTag = "form_cost_input",
+                    )
+                    when (revCostOutcome) {
+                        is RevenueCostOutcome.Profit -> Text(
+                            text = "Lời ${formatMoney(revCostOutcome.amount)}",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = IncomeGreen,
+                        )
+                        is RevenueCostOutcome.Loss -> Text(
+                            text = "Lỗ ${formatMoney(revCostOutcome.amount)}",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = ExpenseRed,
+                        )
+                        RevenueCostOutcome.BreakEven -> Text(
+                            text = "Hòa vốn, không có gì để ghi",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = WarningOrange,
+                        )
+                        RevenueCostOutcome.BothZero -> Unit
+                    }
+                    if (bizError != null) {
+                        Text(
+                            text = bizError!!,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ExpenseRed,
+                        )
+                    }
                 } else {
-                    listOf("Chi" to ExpenseRed, "Thu" to IncomeGreen)
-                },
-                selectedIndex = typeIndex,
-                onSelect = { newIndex ->
-                    typeIndex = newIndex
-                    if (!isBusinessEdit) {
+                    SegmentedChoiceRow(
+                        options = listOf("Lời" to IncomeGreen, "Lỗ" to ExpenseRed),
+                        selectedIndex = typeIndex,
+                        onSelect = { typeIndex = it },
+                        testTagPrefix = "form_type",
+                    )
+                    MoneyTextField(
+                        digitsValue = amountDigits,
+                        onDigitsChange = {
+                            amountDigits = it
+                            amountError = null
+                        },
+                        label = "Số tiền",
+                        errorText = amountError,
+                        testTag = "form_amount_input",
+                    )
+                }
+            } else {
+                SegmentedChoiceRow(
+                    options = listOf("Chi" to ExpenseRed, "Thu" to IncomeGreen),
+                    selectedIndex = typeIndex,
+                    onSelect = { newIndex ->
+                        typeIndex = newIndex
                         val nextCats = if (newIndex == 1) Categories.THU else Categories.CHI
                         if (selectedCategory !in nextCats) {
                             selectedCategory = nextCats.first()
                         }
-                    }
-                },
-                testTagPrefix = "form_type",
-            )
+                    },
+                    testTagPrefix = "form_type",
+                )
 
-            MoneyTextField(
-                digitsValue = amountDigits,
-                onDigitsChange = {
-                    amountDigits = it
-                    amountError = null
-                },
-                label = "Số tiền",
-                errorText = amountError,
-                testTag = "form_amount_input",
-                modifier = Modifier.focusRequester(amountFocusRequester),
-            )
+                MoneyTextField(
+                    digitsValue = amountDigits,
+                    onDigitsChange = {
+                        amountDigits = it
+                        amountError = null
+                    },
+                    label = "Số tiền",
+                    errorText = amountError,
+                    testTag = "form_amount_input",
+                    modifier = Modifier.focusRequester(amountFocusRequester),
+                )
 
-            if (!isBusinessEdit) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = "Danh mục",
@@ -297,14 +397,65 @@ fun TransactionFormScreen(
             Button(
                 onClick = {
                     if (hasSubmitted) return@Button
-                    val amount = parseMoney(amountDigits)
-                    if (amount <= 0L) {
-                        amountError = "Nhập số tiền lớn hơn 0"
-                        return@Button
+                    if (isBusinessEdit && bizModeIndex == 0) {
+                        when (revCostOutcome) {
+                            RevenueCostOutcome.BothZero -> {
+                                bizError = "Nhập doanh thu hoặc vốn lớn hơn 0"
+                                return@Button
+                            }
+                            RevenueCostOutcome.BreakEven -> {
+                                bizError = "Hòa vốn, không có gì để ghi"
+                                return@Button
+                            }
+                            is RevenueCostOutcome.Profit -> {
+                                hasSubmitted = true
+                                onSave(
+                                    request.txId,
+                                    request.isEdit,
+                                    TxType.LAI,
+                                    revCostOutcome.amount,
+                                    Categories.BUSINESS,
+                                    note,
+                                    dateIso,
+                                    revCostOutcome.revenue,
+                                    revCostOutcome.cost,
+                                )
+                            }
+                            is RevenueCostOutcome.Loss -> {
+                                hasSubmitted = true
+                                onSave(
+                                    request.txId,
+                                    request.isEdit,
+                                    TxType.LO,
+                                    revCostOutcome.amount,
+                                    Categories.BUSINESS,
+                                    note,
+                                    dateIso,
+                                    revCostOutcome.revenue,
+                                    revCostOutcome.cost,
+                                )
+                            }
+                        }
+                    } else {
+                        val amount = parseMoney(amountDigits)
+                        if (amount <= 0L) {
+                            amountError = "Nhập số tiền lớn hơn 0"
+                            return@Button
+                        }
+                        hasSubmitted = true
+                        val finalCategory = if (isBusinessEdit) Categories.BUSINESS else selectedCategory
+                        onSave(
+                            request.txId,
+                            request.isEdit,
+                            activeType,
+                            amount,
+                            finalCategory,
+                            note,
+                            dateIso,
+                            null,
+                            null,
+                        )
                     }
-                    hasSubmitted = true
-                    val finalCategory = if (isBusinessEdit) Categories.BUSINESS else selectedCategory
-                    onSave(request.txId, request.isEdit, activeType, amount, finalCategory, note, dateIso)
                 },
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(

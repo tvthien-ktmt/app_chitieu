@@ -1,6 +1,12 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,34 +16,49 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.MainUiState
 import com.example.ProfileState
+import com.example.R
 import com.example.logic.formatMoney
 import com.example.logic.parseMoney
 import com.example.model.Categories
+import com.example.model.QuickTemplate
+import com.example.model.RecurringItem
+import com.example.model.TxType
+import com.example.reminder.ReminderManager
 import com.example.ui.theme.BrandOnPrimary
 import com.example.ui.theme.BrandPrimary
 import com.example.ui.theme.CardSurface
@@ -57,9 +78,22 @@ fun SettingsScreen(
     onSaveLimit: (YearMonth, Long?) -> Unit,
     onSaveProfileName: (String) -> Unit,
     onRetryProfile: () -> Unit,
+    onSaveTemplate: (tplId: String?, name: String, type: TxType, amount: Long, category: String) -> Unit,
+    onDeleteTemplate: (String) -> Unit,
+    onSaveRecurring: (
+        recId: String?,
+        name: String,
+        type: TxType,
+        amount: Long,
+        category: String,
+        dayOfMonth: Int,
+        lastDoneMonth: String,
+    ) -> Unit,
+    onDeleteRecurring: (String) -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val listState = rememberLazyListState()
     var limitDigits by rememberSaveable(state.selectedMonth.toString()) {
         mutableStateOf(state.monthlyLimit?.toString().orEmpty())
@@ -69,11 +103,39 @@ fun SettingsScreen(
     var editingName by rememberSaveable { mutableStateOf("") }
     var editingNameError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val customName = (state.profileState as? ProfileState.Ready)?.name
+    // Template dialogs
+    var showTemplateDialog by rememberSaveable { mutableStateOf(false) }
+    var editingTemplate by remember { mutableStateOf<QuickTemplate?>(null) }
+    var deleteTemplateTarget by remember { mutableStateOf<QuickTemplate?>(null) }
 
-    LaunchedEffect(state.selectedMonth, state.monthlyLimit) {
-        limitDigits = state.monthlyLimit?.toString().orEmpty()
+    // Recurring dialogs
+    var showRecurringDialog by rememberSaveable { mutableStateOf(false) }
+    var editingRecurring by remember { mutableStateOf<RecurringItem?>(null) }
+    var deleteRecurringTarget by remember { mutableStateOf<RecurringItem?>(null) }
+
+    // Reminder state (Prompt 9)
+    val initialReminder = remember { ReminderManager.readSettings(context) }
+    var reminderEnabled by remember { mutableStateOf(initialReminder.enabled) }
+    var reminderHour by remember { mutableIntStateOf(initialReminder.hour) }
+    var reminderMinute by remember { mutableIntStateOf(initialReminder.minute) }
+    var showTimePicker by rememberSaveable { mutableStateOf(false) }
+    var notificationDeniedNote by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            notificationDeniedNote = false
+            reminderEnabled = true
+            ReminderManager.setEnabled(context, true, reminderHour, reminderMinute)
+        } else {
+            notificationDeniedNote = true
+            reminderEnabled = false
+            ReminderManager.setEnabled(context, false, reminderHour, reminderMinute)
+        }
     }
+
+    val customName = (state.profileState as? ProfileState.Ready)?.name
 
     LazyColumn(
         state = listState,
@@ -187,6 +249,240 @@ fun SettingsScreen(
             }
         }
 
+        // Prompt 9: Daily Reminder
+        item(key = "reminder_card") {
+            val formattedTime = "${reminderHour.toString().padStart(2, '0')}:${reminderMinute.toString().padStart(2, '0')}"
+            SectionCard(modifier = Modifier.testTag("settings_reminder_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Nhắc tôi ghi chép",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = reminderEnabled,
+                        onCheckedChange = { checked ->
+                            if (checked) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    val hasPerm = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasPerm) {
+                                        notificationDeniedNote = false
+                                        reminderEnabled = true
+                                        ReminderManager.setEnabled(context, true, reminderHour, reminderMinute)
+                                    } else {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                } else {
+                                    notificationDeniedNote = false
+                                    reminderEnabled = true
+                                    ReminderManager.setEnabled(context, true, reminderHour, reminderMinute)
+                                }
+                            } else {
+                                reminderEnabled = false
+                                ReminderManager.setEnabled(context, false, reminderHour, reminderMinute)
+                            }
+                        },
+                        modifier = Modifier.testTag("reminder_switch"),
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { showTimePicker = true },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Giờ nhắc mỗi tối",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = formattedTime,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                        color = BrandPrimary,
+                        modifier = Modifier.testTag("reminder_time_text"),
+                    )
+                }
+                if (notificationDeniedNote) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Chưa có quyền thông báo nên chưa thể bật nhắc nhở.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ExpenseRed,
+                    )
+                }
+            }
+        }
+
+        // Prompt 3: Quick Templates Management
+        item(key = "templates_card") {
+            SectionCard(modifier = Modifier.testTag("settings_templates_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Mẫu ghi nhanh",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                    )
+                    if (state.templates.size < Categories.MAX_TEMPLATES) {
+                        TextButton(
+                            onClick = {
+                                editingTemplate = null
+                                showTemplateDialog = true
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(text = "+ Thêm", color = BrandPrimary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Text(
+                    text = "Xóa mẫu không xóa giao dịch đã ghi. Tối đa ${Categories.MAX_TEMPLATES} mẫu.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                if (state.templates.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    state.templates.forEachIndexed { idx, tpl ->
+                        if (idx > 0) HorizontalDivider(color = DividerColor)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tpl.name,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${formatMoney(tpl.amount)} · ${tpl.category}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    editingTemplate = tpl
+                                    showTemplateDialog = true
+                                },
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_edit),
+                                    contentDescription = "Sửa mẫu",
+                                    tint = TextSecondary,
+                                )
+                            }
+                            IconButton(onClick = { deleteTemplateTarget = tpl }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_delete),
+                                    contentDescription = "Xóa mẫu",
+                                    tint = ExpenseRed,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Prompt 7: Recurring Items Management
+        item(key = "recurring_card") {
+            SectionCard(modifier = Modifier.testTag("settings_recurring_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Khoản cố định",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                    )
+                    TextButton(
+                        onClick = {
+                            editingRecurring = null
+                            showRecurringDialog = true
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(text = "+ Thêm", color = BrandPrimary, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (state.recurringItems.isEmpty()) {
+                    Text(
+                        text = "Chưa có khoản cố định hằng tháng.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                    )
+                } else {
+                    state.recurringItems.forEachIndexed { idx, rec ->
+                        if (idx > 0) HorizontalDivider(color = DividerColor)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = rec.name,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${formatMoney(rec.amount)} · Ngày ${rec.dayOfMonth} · ${rec.category}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    editingRecurring = rec
+                                    showRecurringDialog = true
+                                },
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_edit),
+                                    contentDescription = "Sửa khoản cố định",
+                                    tint = TextSecondary,
+                                )
+                            }
+                            IconButton(onClick = { deleteRecurringTarget = rec }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_delete),
+                                    contentDescription = "Xóa khoản cố định",
+                                    tint = ExpenseRed,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item(key = "limit_card") {
             SectionCard {
                 Text(
@@ -248,11 +544,7 @@ fun SettingsScreen(
             onDismissRequest = { showEditNameDialog = false },
             containerColor = CardSurface,
             title = {
-                Text(
-                    text = "Đổi tên hiển thị",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                )
+                Text(text = "Đổi tên hiển thị", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             },
             text = {
                 OutlinedTextField(
@@ -313,11 +605,7 @@ fun SettingsScreen(
             onDismissRequest = { showSignOutDialog = false },
             containerColor = CardSurface,
             title = {
-                Text(
-                    text = "Đăng xuất khỏi tài khoản?",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                )
+                Text(text = "Đăng xuất khỏi tài khoản?", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             },
             confirmButton = {
                 TextButton(
@@ -336,12 +624,77 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showSignOutDialog = false }) {
-                    Text(
-                        text = "Hủy",
-                        color = TextSecondary,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                    Text(text = "Hủy", color = TextSecondary)
                 }
+            },
+        )
+    }
+
+    if (showTemplateDialog) {
+        TemplateFormDialog(
+            initial = editingTemplate,
+            onDismiss = { showTemplateDialog = false },
+            onSave = { name, type, amount, category ->
+                onSaveTemplate(editingTemplate?.id, name, type, amount, category)
+                showTemplateDialog = false
+            },
+        )
+    }
+
+    val pendingDeleteTpl = deleteTemplateTarget
+    if (pendingDeleteTpl != null) {
+        ConfirmDeleteDialog(
+            title = "Xóa mẫu \"${pendingDeleteTpl.name}\"?",
+            body = "Xóa mẫu không xóa các giao dịch đã ghi.",
+            onDismiss = { deleteTemplateTarget = null },
+            onConfirm = {
+                onDeleteTemplate(pendingDeleteTpl.id)
+                deleteTemplateTarget = null
+            },
+        )
+    }
+
+    if (showRecurringDialog) {
+        RecurringFormDialog(
+            initial = editingRecurring,
+            onDismiss = { showRecurringDialog = false },
+            onSave = { name, type, amount, category, day ->
+                onSaveRecurring(
+                    editingRecurring?.id,
+                    name,
+                    type,
+                    amount,
+                    category,
+                    day,
+                    editingRecurring?.lastDoneMonth.orEmpty(),
+                )
+                showRecurringDialog = false
+            },
+        )
+    }
+
+    val pendingDeleteRec = deleteRecurringTarget
+    if (pendingDeleteRec != null) {
+        ConfirmDeleteDialog(
+            title = "Xóa khoản \"${pendingDeleteRec.name}\"?",
+            onDismiss = { deleteRecurringTarget = null },
+            onConfirm = {
+                onDeleteRecurring(pendingDeleteRec.id)
+                deleteRecurringTarget = null
+            },
+        )
+    }
+
+    if (showTimePicker) {
+        ReminderTimePickerDialog(
+            initialHour = reminderHour,
+            initialMinute = reminderMinute,
+            onDismiss = { showTimePicker = false },
+            onConfirm = { h, m ->
+                reminderHour = h
+                reminderMinute = m
+                ReminderManager.updateTime(context, h, m)
+                showTimePicker = false
             },
         )
     }

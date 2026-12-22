@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +25,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,13 +47,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.logic.MoneyChip
 import com.example.logic.VndVisualTransformation
+import com.example.logic.applyMoneyChip
 import com.example.logic.dateToIso
 import com.example.logic.epochMillisToLocalDate
 import com.example.logic.formatDateVn
@@ -187,6 +195,7 @@ fun PendingWritesBanner(modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MoneyTextField(
     digitsValue: String,
@@ -197,43 +206,100 @@ fun MoneyTextField(
     modifier: Modifier = Modifier,
 ) {
     val transformation = remember { VndVisualTransformation() }
-    OutlinedTextField(
-        value = digitsValue,
-        onValueChange = { incoming ->
-            onDigitsChange(incoming.filter { it.isDigit() }.take(12))
-        },
-        label = { Text(text = label, style = MaterialTheme.typography.bodyMedium) },
-        placeholder = { Text(text = "0", color = TextSecondary) },
-        suffix = {
-            Text(
-                text = "₫",
-                style = MaterialTheme.typography.titleLarge,
-                color = TextSecondary,
-            )
-        },
-        textStyle = MaterialTheme.typography.titleLarge.copy(
-            fontWeight = FontWeight.Bold,
-            color = TextPrimary,
-        ),
-        visualTransformation = transformation,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
-        isError = errorText != null,
-        supportingText = if (errorText != null) {
-            { Text(text = errorText, color = ExpenseRed, style = MaterialTheme.typography.bodyMedium) }
-        } else null,
-        shape = RoundedCornerShape(12.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = BrandPrimary,
-            unfocusedBorderColor = DividerColor,
-            focusedContainerColor = CardSurface,
-            unfocusedContainerColor = CardSurface,
-            errorBorderColor = ExpenseRed,
-        ),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag(testTag),
-    )
+    var fieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(text = digitsValue, selection = TextRange(digitsValue.length))
+        )
+    }
+    if (fieldValue.text != digitsValue) {
+        fieldValue = TextFieldValue(text = digitsValue, selection = TextRange(digitsValue.length))
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = fieldValue,
+            onValueChange = { incoming ->
+                val filtered = incoming.text.filter { it.isDigit() }.take(12)
+                val nextCursor = incoming.selection.end
+                    .coerceIn(0, incoming.text.length)
+                    .let { end -> incoming.text.take(end).count { it.isDigit() }.coerceAtMost(filtered.length) }
+                fieldValue = TextFieldValue(text = filtered, selection = TextRange(nextCursor))
+                onDigitsChange(filtered)
+            },
+            label = { Text(text = label, style = MaterialTheme.typography.bodyMedium) },
+            placeholder = { Text(text = "0", color = TextSecondary) },
+            suffix = {
+                Text(
+                    text = "₫",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextSecondary,
+                )
+            },
+            textStyle = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
+            ),
+            visualTransformation = transformation,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            isError = errorText != null,
+            supportingText = if (errorText != null) {
+                { Text(text = errorText, color = ExpenseRed, style = MaterialTheme.typography.bodyMedium) }
+            } else null,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = BrandPrimary,
+                unfocusedBorderColor = DividerColor,
+                focusedContainerColor = CardSurface,
+                unfocusedContainerColor = CardSurface,
+                errorBorderColor = ExpenseRed,
+            ),
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag(testTag),
+        )
+
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            MoneyChip.entries.forEach { chip ->
+                val isClear = chip == MoneyChip.CLEAR
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        val updated = applyMoneyChip(digitsValue, chip)
+                        fieldValue = TextFieldValue(text = updated, selection = TextRange(updated.length))
+                        onDigitsChange(updated)
+                    },
+                    label = {
+                        Text(
+                            text = chip.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = if (isClear) ExpenseRed else TextPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = CardSurface,
+                        labelColor = if (isClear) ExpenseRed else TextPrimary,
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = false,
+                        borderColor = if (isClear) ExpenseRed.copy(alpha = 0.5f) else DividerColor,
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("${testTag}_chip_${chip.name.lowercase()}"),
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

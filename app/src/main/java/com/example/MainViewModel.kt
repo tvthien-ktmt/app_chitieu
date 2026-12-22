@@ -2,20 +2,34 @@ package com.example
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ExtraRepository
 import com.example.data.MoneyRepository
+import com.example.logic.buildBusiness7DayPoints
 import com.example.logic.computeCategoryBreakdown
+import com.example.logic.computeDailyAllowance
+import com.example.logic.computeDebtSummary
 import com.example.logic.computeLimitStatus
+import com.example.logic.computeMonthComparison
 import com.example.logic.computeMonthlySummary
 import com.example.logic.dateToIso
 import com.example.logic.groupBusinessByDate
+import com.example.logic.isRecurringDue
 import com.example.logic.parseIsoDate
 import com.example.logic.sortTransactionsNewestFirst
 import com.example.model.AppTab
+import com.example.model.Business7DayPoint
 import com.example.model.Categories
 import com.example.model.CategoryBreakdown
+import com.example.model.DailyAllowance
 import com.example.model.DailyBusinessGroup
+import com.example.model.DebtDirection
+import com.example.model.DebtItem
+import com.example.model.DebtSummary
 import com.example.model.LimitStatus
+import com.example.model.MonthComparison
 import com.example.model.MonthlySummary
+import com.example.model.QuickTemplate
+import com.example.model.RecurringItem
 import com.example.model.Transaction
 import com.example.model.TransactionFormRequest
 import com.example.model.TxType
@@ -50,8 +64,15 @@ sealed interface ProfileState {
     data object Error : ProfileState
 }
 
+data class UiMessage(
+    val text: String,
+    val actionLabel: String? = null,
+    val undoTxId: String? = null,
+)
+
 data class MainUiState(
     val selectedMonth: YearMonth = YearMonth.now(),
+    val today: LocalDate = LocalDate.now(),
     val selectedTab: AppTab = AppTab.OVERVIEW,
     val profileState: ProfileState = ProfileState.Loading,
     val isLoadingTransactions: Boolean = true,
@@ -63,6 +84,25 @@ data class MainUiState(
     val monthlyLimit: Long? = null,
     val formRequest: TransactionFormRequest? = null,
     val businessExpandedDates: Set<String> = emptySet(),
+    // Prompt 3: Quick templates
+    val templates: List<QuickTemplate> = emptyList(),
+    val isTemplatesLoaded: Boolean = false,
+    // Prompt 5: 7-day business chart
+    val business7DayTransactions: List<Transaction> = emptyList(),
+    val isLoadingBusiness7Days: Boolean = true,
+    val business7DaysError: String? = null,
+    // Prompt 6: Previous month comparison
+    val previousMonthTransactions: List<Transaction>? = null,
+    val isLoadingPreviousMonth: Boolean = false,
+    val previousMonthError: Boolean = false,
+    // Prompt 7: Recurring items
+    val recurringItems: List<RecurringItem> = emptyList(),
+    val isRecurringLoaded: Boolean = false,
+    // Prompt 8: Debts ledger
+    val debts: List<DebtItem> = emptyList(),
+    val isDebtsLoaded: Boolean = false,
+    val debtsError: String? = null,
+    val isDebtScreenOpen: Boolean = false,
 ) {
     val isWaitingForNetwork: Boolean
         get() = !isLoadingTransactions &&
@@ -88,35 +128,91 @@ data class MainUiState(
 
     val limitStatus: LimitStatus?
         get() = computeLimitStatus(spent = summary.chi, limit = monthlyLimit)
+
+    val dailyAllowance: DailyAllowance?
+        get() = computeDailyAllowance(
+            spent = summary.chi,
+            limit = monthlyLimit,
+            selectedMonth = selectedMonth,
+            today = today,
+        )
+
+    val business7DayPoints: List<Business7DayPoint>
+        get() = buildBusiness7DayPoints(business7DayTransactions, today = today)
+
+    val monthComparison: MonthComparison?
+        get() {
+            val prev = previousMonthTransactions ?: return null
+            if (isLoadingTransactions || transactionsError != null || isWaitingForNetwork) return null
+            return computeMonthComparison(
+                currentMonthTxs = transactions,
+                previousMonthTxs = prev,
+                selectedMonth = selectedMonth,
+                today = today,
+            )
+        }
+
+    val dueRecurringItems: List<RecurringItem>
+        get() = recurringItems.filter { isRecurringDue(it, today = today) }
+
+    val debtSummary: DebtSummary?
+        get() = if (!isDebtsLoaded || debtsError != null) null else computeDebtSummary(debts)
 }
 
 class MainViewModel(
     private val repository: MoneyRepository,
+    private val extraRepository: ExtraRepository,
     private val currentUserId: String,
+    private val onEntryRecorded: () -> Unit = {},
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _messages = MutableSharedFlow<UiMessage>(extraBufferCapacity = 16)
+    val messages: SharedFlow<UiMessage> = _messages.asSharedFlow()
 
     private var profileListenerJob: Job? = null
     private var txListenerJob: Job? = null
     private var limitListenerJob: Job? = null
     private var carryJob: Job? = null
+    private var templatesListenerJob: Job? = null
+    private var recurringListenerJob: Job? = null
+    private var debtsListenerJob: Job? = null
+    private var business7DaysListenerJob: Job? = null
+    private var prevMonthJob: Job? = null
+
     private var carryRequestToken: Long = 0L
+    private var prevMonthRequestToken: Long = 0L
     private var wasPendingWrites: Boolean = false
+    private var lastObservedToday: LocalDate = LocalDate.now()
+
     @Volatile
     private var isShutDown: Boolean = false
 
     init {
         startProfileObservation()
+        startTemplatesObservation()
+        startRecurringObservation()
+        startDebtsObservation()
+        startBusiness7DaysObservation(lastObservedToday)
         startMonthObservation(_uiState.value.selectedMonth)
+    }
+
+    private fun emitText(text: String) {
+        _messages.tryEmit(UiMessage(text))
     }
 
     fun selectTab(tab: AppTab) {
         _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun openDebtScreen() {
+        _uiState.update { it.copy(isDebtScreenOpen = true) }
+    }
+
+    fun closeDebtScreen() {
+        _uiState.update { it.copy(isDebtScreenOpen = false) }
     }
 
     fun previousMonth() {
@@ -145,6 +241,9 @@ class MainViewModel(
                 carryState = CarryState.Loading(lastAmount = null),
                 monthlyLimit = null,
                 businessExpandedDates = emptySet(),
+                previousMonthTransactions = null,
+                isLoadingPreviousMonth = true,
+                previousMonthError = false,
             )
         }
         startMonthObservation(month)
@@ -168,23 +267,46 @@ class MainViewModel(
         startProfileObservation()
     }
 
+    fun retryBusiness7Days() {
+        startBusiness7DaysObservation(LocalDate.now())
+    }
+
+    fun retryPreviousMonth() {
+        loadPreviousMonth(_uiState.value.selectedMonth)
+    }
+
+    fun retryDebts() {
+        startDebtsObservation()
+    }
+
     fun saveProfileName(name: String) {
         val trimmed = name.trim().take(Categories.MAX_PROFILE_NAME_LENGTH)
         if (trimmed.isEmpty()) return
-        // Optimistically update UI so user proceeds smoothly even on flaky connections.
         _uiState.update { it.copy(profileState = ProfileState.Ready(trimmed)) }
-        _messages.tryEmit("Đã ghi, đang chờ đồng bộ")
+        emitText("Đã ghi, đang chờ đồng bộ")
         repository.saveProfileName(
             userId = currentUserId,
             name = trimmed,
-            onSuccess = { _messages.tryEmit("Đã lưu tên hiển thị") },
-            onFailure = { _messages.tryEmit("Không lưu được tên") },
+            onSuccess = { emitText("Đã lưu tên hiển thị") },
+            onFailure = { emitText("Không lưu được tên") },
         )
     }
 
     fun refreshCarry() {
         if (isShutDown) return
         loadCarry(_uiState.value.selectedMonth)
+    }
+
+    fun onAppResume() {
+        if (isShutDown) return
+        val now = LocalDate.now()
+        if (now != lastObservedToday) {
+            lastObservedToday = now
+            _uiState.update { it.copy(today = now) }
+            startBusiness7DaysObservation(now)
+            loadPreviousMonth(_uiState.value.selectedMonth)
+        }
+        refreshCarry()
     }
 
     private fun startProfileObservation() {
@@ -205,12 +327,84 @@ class MainViewModel(
                             snapshot.name != null -> state.copy(
                                 profileState = ProfileState.Ready(snapshot.name)
                             )
-                            // Only ask for name when server confirms no profile document exists.
                             !snapshot.isFromCache -> state.copy(
                                 profileState = ProfileState.NeedsName
                             )
                             else -> state
                         }
+                    }
+                }
+        }
+    }
+
+    private fun startTemplatesObservation() {
+        if (isShutDown) return
+        templatesListenerJob?.cancel()
+        templatesListenerJob = viewModelScope.launch {
+            extraRepository.observeTemplates(currentUserId)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                }
+                .collect { items ->
+                    _uiState.update { it.copy(templates = items, isTemplatesLoaded = true) }
+                }
+        }
+    }
+
+    private fun startRecurringObservation() {
+        if (isShutDown) return
+        recurringListenerJob?.cancel()
+        recurringListenerJob = viewModelScope.launch {
+            extraRepository.observeRecurring(currentUserId)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                }
+                .collect { items ->
+                    _uiState.update { it.copy(recurringItems = items, isRecurringLoaded = true) }
+                }
+        }
+    }
+
+    private fun startDebtsObservation() {
+        if (isShutDown) return
+        debtsListenerJob?.cancel()
+        _uiState.update { it.copy(debtsError = null) }
+        debtsListenerJob = viewModelScope.launch {
+            extraRepository.observeDebts(currentUserId)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    _uiState.update { it.copy(debtsError = "Không tải được sổ nợ.") }
+                }
+                .collect { items ->
+                    _uiState.update { it.copy(debts = items, isDebtsLoaded = true, debtsError = null) }
+                }
+        }
+    }
+
+    private fun startBusiness7DaysObservation(today: LocalDate) {
+        if (isShutDown) return
+        business7DaysListenerJob?.cancel()
+        _uiState.update {
+            it.copy(today = today, isLoadingBusiness7Days = true, business7DaysError = null)
+        }
+        business7DaysListenerJob = viewModelScope.launch {
+            extraRepository.observeBusiness7Days(currentUserId, today)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    _uiState.update {
+                        it.copy(
+                            isLoadingBusiness7Days = false,
+                            business7DaysError = "Không tải được dữ liệu 7 ngày.",
+                        )
+                    }
+                }
+                .collect { items ->
+                    _uiState.update {
+                        it.copy(
+                            business7DayTransactions = items,
+                            isLoadingBusiness7Days = false,
+                            business7DaysError = null,
+                        )
                     }
                 }
         }
@@ -244,7 +438,6 @@ class MainViewModel(
                             isFromCache = snapshot.isFromCache,
                         )
                     }
-                    // Recalculate carry automatically once offline pending writes finish syncing.
                     if (finishedPendingSync) {
                         loadCarry(month)
                     }
@@ -266,6 +459,7 @@ class MainViewModel(
         }
 
         loadCarry(month)
+        loadPreviousMonth(month)
     }
 
     private fun loadCarry(month: YearMonth) {
@@ -279,7 +473,6 @@ class MainViewModel(
         carryJob?.cancel()
         carryJob = viewModelScope.launch {
             val result = repository.fetchCarry(currentUserId, month)
-            // Ignore late results from an older month or superseded refresh.
             if (token != carryRequestToken || _uiState.value.selectedMonth != month) return@launch
             result.fold(
                 onSuccess = { amount ->
@@ -298,15 +491,46 @@ class MainViewModel(
         }
     }
 
+    private fun loadPreviousMonth(month: YearMonth) {
+        if (isShutDown) return
+        val token = ++prevMonthRequestToken
+        prevMonthJob?.cancel()
+        _uiState.update {
+            if (it.selectedMonth != month) it
+            else it.copy(isLoadingPreviousMonth = true, previousMonthError = false)
+        }
+        prevMonthJob = viewModelScope.launch {
+            val result = extraRepository.fetchMonthTransactionsOnce(currentUserId, month.minusMonths(1))
+            if (token != prevMonthRequestToken || _uiState.value.selectedMonth != month) return@launch
+            result.fold(
+                onSuccess = { items ->
+                    _uiState.update { state ->
+                        if (state.selectedMonth != month) state
+                        else state.copy(
+                            previousMonthTransactions = items,
+                            isLoadingPreviousMonth = false,
+                            previousMonthError = false,
+                        )
+                    }
+                },
+                onFailure = {
+                    _uiState.update { state ->
+                        if (state.selectedMonth != month) state
+                        else state.copy(
+                            isLoadingPreviousMonth = false,
+                            previousMonthError = true,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
     fun openAddForm() {
         val id = repository.newTransactionId(currentUserId)
         val today = LocalDate.now()
         val selectedMonth = _uiState.value.selectedMonth
-        val defaultDate = if (YearMonth.from(today) == selectedMonth) {
-            today
-        } else {
-            selectedMonth.atDay(1)
-        }
+        val defaultDate = if (YearMonth.from(today) == selectedMonth) today else selectedMonth.atDay(1)
         _uiState.update {
             it.copy(
                 formRequest = TransactionFormRequest(
@@ -334,6 +558,8 @@ class MainViewModel(
                     initialNote = tx.note,
                     initialDate = tx.date,
                     initialCreatedAt = tx.createdAt,
+                    initialRevenue = tx.revenue,
+                    initialCost = tx.cost,
                 )
             )
         }
@@ -351,6 +577,8 @@ class MainViewModel(
         category: String,
         note: String,
         dateIso: String,
+        revenue: Long? = null,
+        cost: Long? = null,
         closeAfterTrigger: Boolean = true,
     ) {
         val selectedMonth = _uiState.value.selectedMonth
@@ -370,7 +598,8 @@ class MainViewModel(
         if (closeAfterTrigger) {
             _uiState.update { it.copy(formRequest = null) }
         }
-        _messages.tryEmit(pendingFeedback)
+        emitText(pendingFeedback)
+        onEntryRecorded()
 
         repository.saveTransaction(
             userId = currentUserId,
@@ -381,46 +610,279 @@ class MainViewModel(
             category = category,
             note = note,
             dateIso = dateIso,
+            revenue = revenue,
+            cost = cost,
             onSuccess = {
-                _messages.tryEmit(confirmedFeedback)
+                emitText(confirmedFeedback)
                 refreshCarry()
+                if (txMonth == selectedMonth.minusMonths(1)) {
+                    loadPreviousMonth(selectedMonth)
+                }
             },
-            onFailure = { _messages.tryEmit("Không lưu được") },
+            onFailure = { emitText("Không lưu được") },
         )
     }
 
     fun deleteTransaction(txId: String) {
         _uiState.update { it.copy(formRequest = null) }
-        _messages.tryEmit("Đã ghi, đang chờ đồng bộ")
+        emitText("Đã ghi, đang chờ đồng bộ")
         repository.deleteTransaction(
             userId = currentUserId,
             txId = txId,
             onSuccess = {
-                _messages.tryEmit("Đã xóa giao dịch")
+                emitText("Đã xóa giao dịch")
                 refreshCarry()
+                loadPreviousMonth(_uiState.value.selectedMonth)
             },
-            onFailure = { _messages.tryEmit("Không xóa được") },
+            onFailure = { emitText("Không xóa được") },
         )
     }
 
     fun newQuickBusinessId(): String = repository.newTransactionId(currentUserId)
 
+    // --- Quick Templates (Prompt 3) ---
+
+    fun quickLogTemplate(template: QuickTemplate) {
+        val today = LocalDate.now()
+        val todayIso = dateToIso(today)
+        val todayMonth = YearMonth.from(today)
+        val selectedMonth = _uiState.value.selectedMonth
+        val txId = repository.newTransactionId(currentUserId)
+        val monthNote = if (todayMonth != selectedMonth) {
+            " vào tháng ${todayMonth.monthValue.toString().padStart(2, '0')}/${todayMonth.year}"
+        } else {
+            ""
+        }
+        onEntryRecorded()
+        _messages.tryEmit(
+            UiMessage(
+                text = "Đã ghi \"${template.name}\"$monthNote",
+                actionLabel = "Hoàn tác",
+                undoTxId = txId,
+            )
+        )
+        repository.saveTransaction(
+            userId = currentUserId,
+            txId = txId,
+            isEdit = false,
+            type = template.txType,
+            amount = template.amount,
+            category = template.category,
+            note = template.name,
+            dateIso = todayIso,
+            onSuccess = { refreshCarry() },
+            onFailure = { emitText("Không lưu được") },
+        )
+    }
+
+    fun undoQuickTemplate(txId: String) {
+        repository.deleteTransaction(
+            userId = currentUserId,
+            txId = txId,
+            onSuccess = {
+                emitText("Đã hoàn tác")
+                refreshCarry()
+            },
+            onFailure = { emitText("Không hoàn tác được") },
+        )
+    }
+
+    fun saveTemplate(
+        tplId: String?,
+        name: String,
+        type: TxType,
+        amount: Long,
+        category: String,
+    ) {
+        val isEdit = !tplId.isNullOrBlank()
+        val idToUse = if (isEdit) tplId!! else extraRepository.newTemplateId(currentUserId)
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.saveTemplate(
+            userId = currentUserId,
+            tplId = idToUse,
+            isEdit = isEdit,
+            name = name,
+            type = type,
+            amount = amount,
+            category = category,
+            onSuccess = { emitText(if (isEdit) "Đã cập nhật mẫu" else "Đã lưu mẫu") },
+            onFailure = { emitText("Không lưu được mẫu") },
+        )
+    }
+
+    fun deleteTemplate(tplId: String) {
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.deleteTemplate(
+            userId = currentUserId,
+            tplId = tplId,
+            onSuccess = { emitText("Đã xóa mẫu") },
+            onFailure = { emitText("Không xóa được mẫu") },
+        )
+    }
+
+    // --- Recurring Items (Prompt 7) ---
+
+    fun saveRecurring(
+        recId: String?,
+        name: String,
+        type: TxType,
+        amount: Long,
+        category: String,
+        dayOfMonth: Int,
+        lastDoneMonth: String,
+    ) {
+        val isEdit = !recId.isNullOrBlank()
+        val idToUse = if (isEdit) recId!! else extraRepository.newRecurringId(currentUserId)
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.saveRecurring(
+            userId = currentUserId,
+            recId = idToUse,
+            isEdit = isEdit,
+            name = name,
+            type = type,
+            amount = amount,
+            category = category,
+            dayOfMonth = dayOfMonth,
+            lastDoneMonth = lastDoneMonth,
+            onSuccess = { emitText(if (isEdit) "Đã cập nhật khoản cố định" else "Đã lưu khoản cố định") },
+            onFailure = { emitText("Không lưu được khoản cố định") },
+        )
+    }
+
+    fun deleteRecurring(recId: String) {
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.deleteRecurring(
+            userId = currentUserId,
+            recId = recId,
+            onSuccess = { emitText("Đã xóa khoản cố định") },
+            onFailure = { emitText("Không xóa được khoản cố định") },
+        )
+    }
+
+    fun confirmRecurring(item: RecurringItem, amount: Long) {
+        val today = LocalDate.now()
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.confirmRecurring(
+            userId = currentUserId,
+            item = item,
+            amount = amount,
+            today = today,
+            onSuccess = {
+                onEntryRecorded()
+                emitText("Đã ghi \"${item.name}\"")
+                refreshCarry()
+            },
+            onAlreadyExists = {
+                emitText("Khoản này đã được ghi trong tháng")
+                refreshCarry()
+            },
+            onFailure = { emitText("Không ghi được khoản cố định") },
+        )
+    }
+
+    fun skipRecurringMonth(item: RecurringItem) {
+        val currentMonth = YearMonth.from(LocalDate.now())
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.skipRecurringMonth(
+            userId = currentUserId,
+            recId = item.id,
+            month = currentMonth,
+            onSuccess = { emitText("Đã bỏ qua tháng này") },
+            onFailure = { emitText("Không cập nhật được") },
+        )
+    }
+
+    // --- Debts Ledger (Prompt 8) ---
+
+    fun saveDebt(
+        debtId: String?,
+        direction: DebtDirection,
+        person: String,
+        amount: Long,
+        note: String,
+        dateIso: String,
+        paid: Boolean,
+        paidDate: String?,
+    ) {
+        val isEdit = !debtId.isNullOrBlank()
+        val idToUse = if (isEdit) debtId!! else extraRepository.newDebtId(currentUserId)
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.saveDebt(
+            userId = currentUserId,
+            debtId = idToUse,
+            isEdit = isEdit,
+            direction = direction,
+            person = person,
+            amount = amount,
+            note = note,
+            dateIso = dateIso,
+            paid = paid,
+            paidDate = paidDate,
+            onSuccess = { emitText(if (isEdit) "Đã cập nhật khoản nợ" else "Đã lưu khoản nợ") },
+            onFailure = { emitText("Không lưu được khoản nợ") },
+        )
+    }
+
+    fun deleteDebt(debtId: String) {
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.deleteDebt(
+            userId = currentUserId,
+            debtId = debtId,
+            onSuccess = { emitText("Đã xóa khoản nợ") },
+            onFailure = { emitText("Không xóa được khoản nợ") },
+        )
+    }
+
+    fun markDebtPaid(debt: DebtItem, recordTransaction: Boolean) {
+        val paidDateIso = dateToIso(LocalDate.now())
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.markDebtPaid(
+            userId = currentUserId,
+            debt = debt,
+            paidDateIso = paidDateIso,
+            recordTransaction = recordTransaction,
+            onSuccess = {
+                if (recordTransaction) {
+                    onEntryRecorded()
+                    refreshCarry()
+                }
+                emitText("Đã đánh dấu đã trả")
+            },
+            onFailure = { emitText("Không cập nhật được khoản nợ") },
+        )
+    }
+
+    fun unmarkDebtPaid(debt: DebtItem) {
+        emitText("Đã ghi, đang chờ đồng bộ")
+        extraRepository.unmarkDebtPaid(
+            userId = currentUserId,
+            debtId = debt.id,
+            onSuccess = {
+                refreshCarry()
+                emitText("Đã bỏ đánh dấu đã trả")
+            },
+            onFailure = { emitText("Không cập nhật được khoản nợ") },
+        )
+    }
+
+    // --- Monthly Limit ---
+
     fun saveMonthlyLimit(month: YearMonth, amount: Long?) {
-        _messages.tryEmit("Đã ghi, đang chờ đồng bộ")
+        emitText("Đã ghi, đang chờ đồng bộ")
         if (amount == null || amount <= 0L) {
             repository.deleteLimit(
                 userId = currentUserId,
                 month = month,
-                onSuccess = { _messages.tryEmit("Đã xóa hạn mức") },
-                onFailure = { _messages.tryEmit("Không lưu được") },
+                onSuccess = { emitText("Đã xóa hạn mức") },
+                onFailure = { emitText("Không lưu được") },
             )
         } else {
             repository.saveLimit(
                 userId = currentUserId,
                 month = month,
                 amount = amount,
-                onSuccess = { _messages.tryEmit("Đã lưu hạn mức") },
-                onFailure = { _messages.tryEmit("Không lưu được") },
+                onSuccess = { emitText("Đã lưu hạn mức") },
+                onFailure = { emitText("Không lưu được") },
             )
         }
     }
@@ -445,6 +907,11 @@ class MainViewModel(
         txListenerJob?.cancel()
         limitListenerJob?.cancel()
         carryJob?.cancel()
+        templatesListenerJob?.cancel()
+        recurringListenerJob?.cancel()
+        debtsListenerJob?.cancel()
+        business7DaysListenerJob?.cancel()
+        prevMonthJob?.cancel()
     }
 
     override fun onCleared() {

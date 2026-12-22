@@ -38,6 +38,7 @@ import com.example.ProfileState
 import com.example.R
 import com.example.model.AppTab
 import com.example.model.Categories
+import kotlinx.coroutines.flow.collectLatest
 import com.example.ui.theme.AppBackground
 import com.example.ui.theme.BrandOnPrimary
 import com.example.ui.theme.BrandPrimary
@@ -68,8 +69,7 @@ fun MainScreen(
     }
 
     LaunchedEffect(viewModel) {
-        viewModel.messages.collect { msg ->
-            snackbarHostState.currentSnackbarData?.dismiss()
+        viewModel.messages.collectLatest { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
@@ -233,6 +233,7 @@ fun MainScreen(
                         onJumpToCurrentMonth = viewModel::jumpToCurrentMonth,
                         onSaveLimit = viewModel::saveMonthlyLimit,
                         onSaveProfileName = viewModel::saveProfileName,
+                        onRetryProfile = viewModel::retryProfile,
                         onSignOut = onSignOut,
                     )
                 }

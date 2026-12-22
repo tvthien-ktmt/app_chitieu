@@ -56,6 +56,7 @@ fun SettingsScreen(
     onJumpToCurrentMonth: () -> Unit,
     onSaveLimit: (YearMonth, Long?) -> Unit,
     onSaveProfileName: (String) -> Unit,
+    onRetryProfile: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -138,6 +139,33 @@ fun SettingsScreen(
                             color = BrandPrimary,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         )
+                    }
+                }
+                if (state.profileState == ProfileState.Error) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Không tải được tên hiển thị.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onRetryProfile,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_retry_profile_button"),
+                        ) {
+                            Text(
+                                text = "Thử lại",
+                                color = BrandPrimary,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))

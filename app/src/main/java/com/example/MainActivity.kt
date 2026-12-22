@@ -10,10 +10,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -55,7 +53,6 @@ private fun ViNhoApp(
     val authRepository = remember { AuthRepository() }
     val currentUser by authRepository.observeAuthState()
         .collectAsStateWithLifecycle(initialValue = authRepository.currentUser)
-    var sessionCounter by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         if (authRepository.currentUser == null) {
@@ -63,11 +60,10 @@ private fun ViNhoApp(
         }
     }
 
-    // Once signed out, clear the Activity ViewModelStore and bump session key so re-login creates a fresh ViewModel.
+    // Once signed out, clear the Activity ViewModelStore so no stale ViewModel/listener survives.
     LaunchedEffect(currentUser?.uid) {
         if (currentUser == null) {
             onClearSessionStore()
-            sessionCounter++
         }
     }
 
@@ -88,10 +84,9 @@ private fun ViNhoApp(
                 },
             )
         } else {
-            val sessionKey = "${user.uid}_$sessionCounter"
-            key(sessionKey) {
+            key(user.uid) {
                 val viewModel: MainViewModel = viewModel(
-                    key = sessionKey,
+                    key = user.uid,
                     factory = viewModelFactory {
                         initializer {
                             val app = checkNotNull(this[APPLICATION_KEY])

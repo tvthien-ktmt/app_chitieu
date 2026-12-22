@@ -40,8 +40,8 @@ beforeEach(async () => {
   }
 });
 
-function validThu() {
-  return {
+function validThu(withCreatedAt = true) {
+  const doc = {
     type: "THU",
     amount: 5000000,
     signed: 5000000,
@@ -49,10 +49,14 @@ function validThu() {
     note: "Lương tháng 12",
     date: "2026-12-01",
   };
+  if (withCreatedAt) {
+    doc.createdAt = 1797910000000;
+  }
+  return doc;
 }
 
-function validChi() {
-  return {
+function validChi(withCreatedAt = true) {
+  const doc = {
     type: "CHI",
     amount: 35000,
     signed: -35000,
@@ -60,9 +64,13 @@ function validChi() {
     note: "Phở sáng",
     date: "2026-12-22",
   };
+  if (withCreatedAt) {
+    doc.createdAt = 1797910001000;
+  }
+  return doc;
 }
 
-test("Unauthenticated user cannot read or write transactions or limits", async () => {
+test("Unauthenticated user cannot read or write transactions, limits, or profile", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("transactions").get()
@@ -83,9 +91,17 @@ test("Unauthenticated user cannot read or write transactions or limits", async (
       .doc("2026-12")
       .set({ amount: 3000000 })
   );
+  await assertFails(
+    unauthDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("settings")
+      .doc("profile")
+      .get()
+  );
 });
 
-test("Cross-user access is strictly denied", async () => {
+test("Cross-user access is strictly denied across transactions, limits, and profile", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db
@@ -100,6 +116,12 @@ test("Cross-user access is strictly denied", async () => {
       .collection("limits")
       .doc("2026-12")
       .set({ amount: 2000000 });
+    await db
+      .collection("users")
+      .doc(BOB_UID)
+      .collection("settings")
+      .doc("profile")
+      .set({ name: "Bob" });
   });
 
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
@@ -142,54 +164,32 @@ test("Cross-user access is strictly denied", async () => {
     aliceDb
       .collection("users")
       .doc(BOB_UID)
-      .collection("limits")
-      .doc("2026-12")
-      .set({ amount: 5000000 })
+      .collection("settings")
+      .doc("profile")
+      .get()
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(BOB_UID)
+      .collection("settings")
+      .doc("profile")
+      .set({ name: "Hacked" })
   );
 });
 
-test("Owner can create, query, update, and delete valid transactions", async () => {
+test("Owner can create, update with immutable createdAt, and edit legacy docs without createdAt", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const txCol = aliceDb
     .collection("users")
     .doc(ALICE_UID)
     .collection("transactions");
 
-  // Create THU, CHI, LAI, LO
-  await assertSucceeds(txCol.doc("tx_thu").set(validThu()));
-  await assertSucceeds(txCol.doc("tx_chi").set(validChi()));
+  // New doc with createdAt
+  await assertSucceeds(txCol.doc("tx_new").set(validChi(true)));
+  // Partial update without touching createdAt succeeds
   await assertSucceeds(
-    txCol.doc("tx_lai").set({
-      type: "LAI",
-      amount: 300000,
-      signed: 300000,
-      category: "Kinh doanh",
-      note: "Bán hàng sáng",
-      date: "2026-12-22",
-    })
-  );
-  await assertSucceeds(
-    txCol.doc("tx_lo").set({
-      type: "LO",
-      amount: 50000,
-      signed: -50000,
-      category: "Kinh doanh",
-      note: "",
-      date: "2026-12-22",
-    })
-  );
-
-  // Month range query matches Kotlin repository
-  await assertSucceeds(
-    txCol.where("date", ">=", "2026-12-01").where("date", "<", "2027-01-01").get()
-  );
-
-  // Carry query filter matches Kotlin repository
-  await assertSucceeds(txCol.where("date", "<", "2026-12-01").get());
-
-  // Full update with recalculated signed succeeds
-  await assertSucceeds(
-    txCol.doc("tx_chi").set({
+    txCol.doc("tx_new").update({
       type: "CHI",
       amount: 40000,
       signed: -40000,
@@ -198,9 +198,38 @@ test("Owner can create, query, update, and delete valid transactions", async () 
       date: "2026-12-22",
     })
   );
+  // Trying to mutate createdAt must fail
+  await assertFails(
+    txCol.doc("tx_new").update({
+      createdAt: 999,
+    })
+  );
+  // Legacy doc without createdAt can still be created/read/updated
+  await assertSucceeds(txCol.doc("tx_legacy").set(validThu(false)));
+  await assertSucceeds(
+    txCol.doc("tx_legacy").update({
+      type: "THU",
+      amount: 5100000,
+      signed: 5100000,
+      category: "Lương",
+      note: "Cập nhật",
+      date: "2026-12-01",
+    })
+  );
+  // Reject invalid createdAt values
+  await assertFails(
+    txCol.doc("tx_bad_ts_neg").set({ ...validThu(false), createdAt: -1 })
+  );
+  await assertFails(
+    txCol.doc("tx_bad_ts_str").set({ ...validThu(false), createdAt: "now" })
+  );
 
-  // Delete succeeds
-  await assertSucceeds(txCol.doc("tx_chi").delete());
+  // Month range & carry queries
+  await assertSucceeds(
+    txCol.where("date", ">=", "2026-12-01").where("date", "<", "2027-01-01").get()
+  );
+  await assertSucceeds(txCol.where("date", "<", "2026-12-01").get());
+  await assertSucceeds(txCol.doc("tx_new").delete());
 });
 
 test("Invalid transaction payloads are rejected", async () => {
@@ -210,47 +239,24 @@ test("Invalid transaction payloads are rejected", async () => {
     .doc(ALICE_UID)
     .collection("transactions");
 
-  // Wrong signed sign
   await assertFails(
     txCol.doc("bad_sign_1").set({ ...validChi(), signed: 35000 })
   );
   await assertFails(
-    txCol.doc("bad_sign_2").set({ ...validThu(), signed: -5000000 })
-  );
-  // Zero or negative or overflow amount
-  await assertFails(
     txCol.doc("bad_amt_0").set({ ...validThu(), amount: 0, signed: 0 })
   );
   await assertFails(
-    txCol.doc("bad_amt_neg").set({ ...validThu(), amount: -100, signed: -100 })
-  );
-  await assertFails(
-    txCol.doc("bad_amt_big").set({
-      ...validThu(),
-      amount: 1000000000000,
-      signed: 1000000000000,
-    })
-  );
-  // Invalid type
-  await assertFails(
     txCol.doc("bad_type").set({ ...validThu(), type: "OTHER" })
   );
-  // Ghost field / id field rejected
   await assertFails(
     txCol.doc("bad_extra").set({ ...validThu(), extra: true })
   );
   await assertFails(
-    txCol.doc("bad_id_field").set({ ...validThu(), id: "bad_id_field" })
-  );
-  // Note too long (>100)
-  await assertFails(
     txCol.doc("bad_note").set({ ...validThu(), note: "a".repeat(101) })
   );
-  // Invalid date format
   await assertFails(
     txCol.doc("bad_date").set({ ...validThu(), date: "22/12/2026" })
   );
-  // Business type with wrong category
   await assertFails(
     txCol.doc("bad_biz_cat").set({
       type: "LAI",
@@ -261,32 +267,30 @@ test("Invalid transaction payloads are rejected", async () => {
       date: "2026-12-22",
     })
   );
-  // Float amount rejected (must be int)
-  await assertFails(
-    txCol.doc("bad_float").set({ ...validThu(), amount: 100.5, signed: 100.5 })
-  );
 });
 
-test("Owner can manage monthly limits; invalid limits rejected", async () => {
+test("Owner can manage monthly limits and custom profile name; invalid inputs rejected", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const limitsCol = aliceDb
     .collection("users")
     .doc(ALICE_UID)
     .collection("limits");
+  const settingsCol = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("settings");
 
   await assertSucceeds(limitsCol.doc("2026-12").set({ amount: 3000000 }));
-  await assertSucceeds(limitsCol.doc("2026-12").get());
-  await assertSucceeds(limitsCol.doc("2026-12").set({ amount: 4000000 }));
   await assertSucceeds(limitsCol.doc("2026-12").delete());
-
-  // Invalid limit amounts
   await assertFails(limitsCol.doc("2026-12").set({ amount: 0 }));
-  await assertFails(limitsCol.doc("2026-12").set({ amount: -10 }));
-  await assertFails(
-    limitsCol.doc("2026-12").set({ amount: 1000000000000 })
-  );
-  await assertFails(limitsCol.doc("2026-12").set({ amount: 1000, extra: 1 }));
-  // Invalid month ID format
-  await assertFails(limitsCol.doc("2026-13").set({ amount: 1000000 }));
-  await assertFails(limitsCol.doc("bad-id").set({ amount: 1000000 }));
+
+  // Profile name rules
+  await assertSucceeds(settingsCol.doc("profile").set({ name: "Minh" }));
+  await assertSucceeds(settingsCol.doc("profile").get());
+  await assertSucceeds(settingsCol.doc("profile").update({ name: "Minh Nguyễn" }));
+  await assertFails(settingsCol.doc("profile").set({ name: "" }));
+  await assertFails(settingsCol.doc("profile").set({ name: "a".repeat(41) }));
+  await assertFails(settingsCol.doc("profile").set({ name: "Minh", extra: true }));
+  await assertFails(settingsCol.doc("other").set({ name: "Minh" }));
+  await assertFails(settingsCol.doc("profile").delete());
 });

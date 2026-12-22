@@ -26,6 +26,7 @@ import java.time.YearMonth
 data class MonthTransactionsSnapshot(
     val transactions: List<Transaction>,
     val hasPendingWrites: Boolean,
+    val isFromCache: Boolean,
 )
 
 object FirestoreProvider {
@@ -38,7 +39,7 @@ object FirestoreProvider {
     fun get(databaseId: String): FirebaseFirestore {
         val cached = instance
         if (cached != null && configuredDatabaseId == databaseId) {
-            return cached
+            return currentOrThrow(cached)
         }
         return synchronized(this) {
             val existing = instance
@@ -60,6 +61,8 @@ object FirestoreProvider {
             }
         }
     }
+
+    private fun currentOrThrow(cached: FirebaseFirestore): FirebaseFirestore = cached
 }
 
 class MoneyRepository(
@@ -72,8 +75,63 @@ class MoneyRepository(
     private fun limitsCol(userId: String) =
         db.collection("users").document(userId).collection("limits")
 
+    private fun profileDoc(userId: String) =
+        db.collection("users").document(userId).collection("settings").document("profile")
+
     fun newTransactionId(userId: String): String =
         transactionsCol(userId).document().id
+
+    fun observeProfileName(userId: String): Flow<String?> = callbackFlow {
+        if (userId.isBlank() || auth.currentUser?.uid != userId) {
+            close(IllegalStateException("Chưa đăng nhập."))
+            return@callbackFlow
+        }
+        val path = "users/$userId/settings/profile"
+        val listener = profileDoc(userId)
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    if (auth.currentUser?.uid == userId) {
+                        handleFirestoreError(error, OperationType.GET, path)
+                    }
+                    close(error)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    // Ignore empty initial cache snapshots so we don't prompt before server responds.
+                    if (snapshot.metadata.isFromCache && !snapshot.exists() && !snapshot.metadata.hasPendingWrites()) {
+                        return@addSnapshotListener
+                    }
+                    val name = if (snapshot.exists()) {
+                        snapshot.getString("name")?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                    trySend(name)
+                }
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun saveProfileName(
+        userId: String,
+        name: String,
+        onSuccess: () -> Unit,
+        onFailure: () -> Unit,
+    ) {
+        val trimmed = name.trim().take(Categories.MAX_PROFILE_NAME_LENGTH)
+        if (userId.isBlank() || auth.currentUser?.uid != userId || trimmed.isEmpty()) {
+            onFailure()
+            return
+        }
+        val path = "users/$userId/settings/profile"
+        profileDoc(userId)
+            .set(mapOf("name" to trimmed))
+            .addOnSuccessListener { onSuccess() }
+            .addOnFailureListener { e ->
+                handleFirestoreError(e, OperationType.WRITE, path)
+                onFailure()
+            }
+    }
 
     fun observeMonthTransactions(
         userId: String,
@@ -106,6 +164,7 @@ class MoneyRepository(
                         MonthTransactionsSnapshot(
                             transactions = items,
                             hasPendingWrites = snapshot.metadata.hasPendingWrites(),
+                            isFromCache = snapshot.metadata.isFromCache,
                         )
                     )
                 }
@@ -168,11 +227,14 @@ class MoneyRepository(
     }
 
     /**
-     * Non-blocking write so the form closes immediately even on poor network.
+     * Non-blocking create/update so the form closes immediately even on poor network.
+     * On create: writes createdAt = currentTimeMillis.
+     * On edit: updates ONLY mutable fields so createdAt stays untouched (and legacy docs without createdAt work cleanly).
      */
     fun saveTransaction(
         userId: String,
         txId: String,
+        isEdit: Boolean,
         type: TxType,
         amount: Long,
         category: String,
@@ -197,21 +259,42 @@ class MoneyRepository(
         val safeNote = note.trim().take(Categories.MAX_NOTE_LENGTH)
         val signed = computeSigned(type, amount)
 
-        val payload = mapOf(
-            "type" to type.code,
-            "amount" to amount,
-            "signed" to signed,
-            "category" to safeCategory,
-            "note" to safeNote,
-            "date" to dateIso,
-        )
         val docPath = "users/$userId/transactions/$txId"
-        transactionsCol(userId)
-            .document(txId)
-            .set(payload)
+        val docRef = transactionsCol(userId).document(txId)
+
+        val task = if (isEdit) {
+            docRef.update(
+                mapOf(
+                    "type" to type.code,
+                    "amount" to amount,
+                    "signed" to signed,
+                    "category" to safeCategory,
+                    "note" to safeNote,
+                    "date" to dateIso,
+                )
+            )
+        } else {
+            docRef.set(
+                mapOf(
+                    "type" to type.code,
+                    "amount" to amount,
+                    "signed" to signed,
+                    "category" to safeCategory,
+                    "note" to safeNote,
+                    "date" to dateIso,
+                    "createdAt" to System.currentTimeMillis(),
+                )
+            )
+        }
+
+        task
             .addOnSuccessListener { onSuccess() }
             .addOnFailureListener { e ->
-                handleFirestoreError(e, OperationType.WRITE, docPath)
+                handleFirestoreError(
+                    e,
+                    if (isEdit) OperationType.UPDATE else OperationType.CREATE,
+                    docPath,
+                )
                 onFailure()
             }
     }

@@ -15,31 +15,38 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.MainUiState
+import com.example.R
 import com.example.logic.dateToIso
 import com.example.logic.formatDateVn
 import com.example.logic.formatMoney
@@ -56,6 +63,8 @@ import com.example.ui.theme.ExpenseRed
 import com.example.ui.theme.IncomeGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 @Composable
@@ -63,6 +72,7 @@ fun BusinessScreen(
     state: MainUiState,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
+    onJumpToCurrentMonth: () -> Unit,
     onRetry: () -> Unit,
     onToggleDate: (String) -> Unit,
     onTransactionClick: (Transaction) -> Unit,
@@ -70,14 +80,33 @@ fun BusinessScreen(
     onQuickSave: (txId: String, type: TxType, amount: Long, note: String, dateIso: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var isQuickEntryExpanded by rememberSaveable { mutableStateOf(false) }
     var choiceIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = Lời, 1 = Lỗ
     var amountDigits by rememberSaveable { mutableStateOf("") }
     var amountError by rememberSaveable { mutableStateOf<String?>(null) }
     var note by rememberSaveable { mutableStateOf("") }
     var dateIso by rememberSaveable { mutableStateOf(dateToIso(LocalDate.now())) }
+    var dateManuallyPicked by rememberSaveable { mutableStateOf(false) }
     var pendingDocId by rememberSaveable { mutableStateOf(newQuickId()) }
+    var isSaveLocked by rememberSaveable { mutableStateOf(false) }
+
+    // Keep default date synced to today when app resumes overnight, unless user picked a date manually.
+    DisposableEffect(lifecycleOwner, dateManuallyPicked) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !dateManuallyPicked) {
+                dateIso = dateToIso(LocalDate.now())
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .testTag("business_list"),
@@ -89,6 +118,7 @@ fun BusinessScreen(
                 month = state.selectedMonth,
                 onPrevious = onPreviousMonth,
                 onNext = onNextMonth,
+                onTitleClick = onJumpToCurrentMonth,
             )
         }
 
@@ -135,79 +165,9 @@ fun BusinessScreen(
         }
 
         item(key = "quick_entry_card") {
-            SectionCard(modifier = Modifier.testTag("business_quick_entry_card")) {
-                Text(
-                    text = "Ghi nhanh",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                SegmentedChoiceRow(
-                    options = listOf(
-                        "Lời" to IncomeGreen,
-                        "Lỗ" to ExpenseRed,
-                    ),
-                    selectedIndex = choiceIndex,
-                    onSelect = { choiceIndex = it },
-                    testTagPrefix = "business_type",
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                MoneyTextField(
-                    digitsValue = amountDigits,
-                    onDigitsChange = {
-                        amountDigits = it
-                        amountError = null
-                    },
-                    label = "Số tiền",
-                    errorText = amountError,
-                    testTag = "business_amount_input",
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it.take(Categories.MAX_NOTE_LENGTH) },
-                    label = { Text(text = "Ghi chú", style = MaterialTheme.typography.bodyMedium) },
-                    supportingText = {
-                        Text(
-                            text = "${note.length}/${Categories.MAX_NOTE_LENGTH}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandPrimary,
-                        unfocusedBorderColor = DividerColor,
-                        focusedContainerColor = CardSurface,
-                        unfocusedContainerColor = CardSurface,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("business_note_input"),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                DateSelectorField(
-                    dateIso = dateIso,
-                    onDateSelected = { dateIso = it },
-                )
-                Spacer(modifier = Modifier.height(16.dp))
+            if (!isQuickEntryExpanded) {
                 Button(
-                    onClick = {
-                        val parsed = parseMoney(amountDigits)
-                        if (parsed <= 0L) {
-                            amountError = "Nhập số tiền lớn hơn 0"
-                            return@Button
-                        }
-                        val type = if (choiceIndex == 0) TxType.LAI else TxType.LO
-                        val idToUse = pendingDocId
-                        onQuickSave(idToUse, type, parsed, note, dateIso)
-                        // Reset fields immediately and allocate a fresh doc ID for the next entry.
-                        amountDigits = ""
-                        amountError = null
-                        note = ""
-                        pendingDocId = newQuickId()
-                    },
+                    onClick = { isQuickEntryExpanded = true },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = BrandPrimary,
@@ -216,12 +176,129 @@ fun BusinessScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
-                        .testTag("business_save_button"),
+                        .testTag("business_expand_quick_entry"),
                 ) {
                     Text(
-                        text = "LƯU",
+                        text = "+ Ghi lời/lỗ",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     )
+                }
+            } else {
+                SectionCard(modifier = Modifier.testTag("business_quick_entry_card")) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Ghi nhanh",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                        )
+                        TextButton(
+                            onClick = { isQuickEntryExpanded = false },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = "Thu gọn",
+                                color = TextSecondary,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SegmentedChoiceRow(
+                        options = listOf(
+                            "Lời" to IncomeGreen,
+                            "Lỗ" to ExpenseRed,
+                        ),
+                        selectedIndex = choiceIndex,
+                        onSelect = { choiceIndex = it },
+                        testTagPrefix = "business_type",
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    MoneyTextField(
+                        digitsValue = amountDigits,
+                        onDigitsChange = {
+                            amountDigits = it
+                            amountError = null
+                        },
+                        label = "Số tiền",
+                        errorText = amountError,
+                        testTag = "business_amount_input",
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it.take(Categories.MAX_NOTE_LENGTH) },
+                        label = { Text(text = "Ghi chú", style = MaterialTheme.typography.bodyMedium) },
+                        supportingText = {
+                            Text(
+                                text = "${note.length}/${Categories.MAX_NOTE_LENGTH}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = BrandPrimary,
+                            unfocusedBorderColor = DividerColor,
+                            focusedContainerColor = CardSurface,
+                            unfocusedContainerColor = CardSurface,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("business_note_input"),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DateSelectorField(
+                        dateIso = dateIso,
+                        onDateSelected = {
+                            dateIso = it
+                            dateManuallyPicked = true
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        enabled = !isSaveLocked,
+                        onClick = {
+                            if (isSaveLocked) return@Button
+                            val parsed = parseMoney(amountDigits)
+                            if (parsed <= 0L) {
+                                amountError = "Nhập số tiền lớn hơn 0"
+                                return@Button
+                            }
+                            isSaveLocked = true
+                            val type = if (choiceIndex == 0) TxType.LAI else TxType.LO
+                            val idToUse = pendingDocId
+                            onQuickSave(idToUse, type, parsed, note, dateIso)
+                            amountDigits = ""
+                            amountError = null
+                            note = ""
+                            pendingDocId = newQuickId()
+                            scope.launch {
+                                delay(1000L)
+                                isSaveLocked = false
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BrandPrimary,
+                            contentColor = BrandOnPrimary,
+                            disabledContainerColor = BrandPrimary.copy(alpha = 0.5f),
+                            disabledContentColor = BrandOnPrimary,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("business_save_button"),
+                    ) {
+                        Text(
+                            text = "LƯU",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        )
+                    }
                 }
             }
         }
@@ -247,6 +324,14 @@ fun BusinessScreen(
             state.isLoadingTransactions -> {
                 item(key = "loading") {
                     LoadingStateView()
+                }
+            }
+            state.isWaitingForNetwork -> {
+                item(key = "waiting_network") {
+                    ErrorStateView(
+                        message = "Đang chờ kết nối mạng…",
+                        onRetry = onRetry,
+                    )
                 }
             }
             state.businessGroups.isEmpty() -> {
@@ -305,7 +390,9 @@ fun BusinessScreen(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Icon(
-                                imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                painter = painterResource(
+                                    if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down
+                                ),
                                 contentDescription = if (expanded) "Thu gọn" else "Mở rộng",
                                 tint = TextSecondary,
                             )
@@ -314,12 +401,13 @@ fun BusinessScreen(
                         AnimatedVisibility(visible = expanded) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Spacer(modifier = Modifier.height(8.dp))
-                                group.items.forEachIndexed { idx, tx ->
+                                group.items.forEach { tx ->
                                     HorizontalDivider(color = DividerColor)
                                     TransactionRow(
                                         tx = tx,
                                         onClick = { onTransactionClick(tx) },
                                         showDate = false,
+                                        verticalPaddingDp = 6,
                                         modifier = Modifier.testTag("business_tx_${tx.id}"),
                                     )
                                 }

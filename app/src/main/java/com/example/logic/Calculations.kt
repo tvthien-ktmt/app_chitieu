@@ -14,6 +14,13 @@ import kotlin.math.roundToInt
 fun computeSigned(type: TxType, amount: Long): Long =
     if (type.isPositive) amount else -amount
 
+fun sortTransactionsNewestFirst(transactions: List<Transaction>): List<Transaction> =
+    transactions.sortedWith(
+        compareByDescending<Transaction> { it.date }
+            .thenByDescending { it.createdAt }
+            .thenByDescending { it.id }
+    )
+
 fun computeMonthlySummary(
     transactions: List<Transaction>,
     carry: Long?,
@@ -79,8 +86,7 @@ fun filterTransactions(
 }
 
 fun groupTransactionsByDate(transactions: List<Transaction>): List<DailyGroup> {
-    return transactions
-        .sortedWith(compareByDescending<Transaction> { it.date }.thenByDescending { it.id })
+    return sortTransactionsNewestFirst(transactions)
         .groupBy { it.date }
         .entries
         .sortedByDescending { it.key }
@@ -94,9 +100,7 @@ fun groupTransactionsByDate(transactions: List<Transaction>): List<DailyGroup> {
 }
 
 fun groupBusinessByDate(transactions: List<Transaction>): List<DailyBusinessGroup> {
-    return transactions
-        .filter { it.txType.isBusiness }
-        .sortedWith(compareByDescending<Transaction> { it.date }.thenByDescending { it.id })
+    return sortTransactionsNewestFirst(transactions.filter { it.txType.isBusiness })
         .groupBy { it.date }
         .entries
         .sortedByDescending { it.key }

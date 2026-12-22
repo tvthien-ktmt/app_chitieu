@@ -1,6 +1,9 @@
 package com.example.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,11 +15,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -34,11 +35,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.MainUiState
+import com.example.R
 import com.example.logic.filterTransactions
 import com.example.logic.formatDateVn
 import com.example.logic.formatSigned
@@ -60,10 +64,12 @@ fun HistoryScreen(
     state: MainUiState,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
+    onJumpToCurrentMonth: () -> Unit,
     onRetry: () -> Unit,
     onTransactionClick: (Transaction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val listState = rememberLazyListState()
     var selectedFilterName by rememberSaveable { mutableStateOf(HistoryFilter.ALL.name) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val selectedFilter = remember(selectedFilterName) {
@@ -76,28 +82,31 @@ fun HistoryScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .testTag("history_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "month_selector") {
             MonthSelector(
                 month = state.selectedMonth,
                 onPrevious = onPreviousMonth,
                 onNext = onNextMonth,
+                onTitleClick = onJumpToCurrentMonth,
+                modifier = Modifier.padding(bottom = 12.dp),
             )
         }
 
         if (state.hasPendingWrites) {
             item(key = "pending_banner") {
-                PendingWritesBanner()
+                PendingWritesBanner(modifier = Modifier.padding(bottom = 12.dp))
             }
         }
 
         item(key = "filters_and_search") {
-            SectionCard {
+            SectionCard(modifier = Modifier.padding(bottom = 12.dp)) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -151,7 +160,7 @@ fun HistoryScreen(
                     },
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Outlined.Search,
+                            painter = painterResource(R.drawable.ic_search),
                             contentDescription = "Tìm kiếm",
                             tint = TextSecondary,
                         )
@@ -160,7 +169,7 @@ fun HistoryScreen(
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Close,
+                                    painter = painterResource(R.drawable.ic_close),
                                     contentDescription = "Xóa tìm kiếm",
                                     tint = TextSecondary,
                                 )
@@ -197,6 +206,14 @@ fun HistoryScreen(
                     LoadingStateView()
                 }
             }
+            state.isWaitingForNetwork -> {
+                item(key = "waiting_network") {
+                    ErrorStateView(
+                        message = "Đang chờ kết nối mạng…",
+                        onRetry = onRetry,
+                    )
+                }
+            }
             grouped.isEmpty() -> {
                 item(key = "empty") {
                     EmptyMessageCard(message = "Không tìm thấy giao dịch.")
@@ -208,7 +225,7 @@ fun HistoryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -239,18 +256,42 @@ fun HistoryScreen(
                         }
                     }
 
-                    items(
+                    // Each transaction stays its own LazyColumn item with key = tx.id,
+                    // styled visually as one compact grouped card per day.
+                    itemsIndexed(
                         items = group.items,
-                        key = { tx -> tx.id },
-                    ) { tx ->
-                        SectionCard(
-                            modifier = Modifier.testTag("history_tx_${tx.id}"),
+                        key = { _, tx -> tx.id },
+                    ) { index, tx ->
+                        val isFirst = index == 0
+                        val isLast = index == group.items.lastIndex
+                        val shape = RoundedCornerShape(
+                            topStart = if (isFirst) 16.dp else 0.dp,
+                            topEnd = if (isFirst) 16.dp else 0.dp,
+                            bottomStart = if (isLast) 16.dp else 0.dp,
+                            bottomEnd = if (isLast) 16.dp else 0.dp,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = if (isLast) 6.dp else 0.dp)
+                                .clip(shape)
+                                .background(CardSurface)
+                                .border(width = 1.dp, color = DividerColor, shape = shape)
+                                .testTag("history_tx_${tx.id}"),
                         ) {
                             TransactionRow(
                                 tx = tx,
                                 onClick = { onTransactionClick(tx) },
                                 showDate = false,
+                                verticalPaddingDp = 6,
+                                modifier = Modifier.padding(horizontal = 12.dp),
                             )
+                            if (!isLast) {
+                                HorizontalDivider(
+                                    color = DividerColor,
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                )
+                            }
                         }
                     }
                 }

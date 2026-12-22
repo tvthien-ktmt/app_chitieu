@@ -76,7 +76,6 @@ private fun ViNhoApp() {
             )
             MainScreen(
                 viewModel = viewModel,
-                displayName = user.displayName,
                 email = user.email,
                 onSignOut = {
                     scope.launch {

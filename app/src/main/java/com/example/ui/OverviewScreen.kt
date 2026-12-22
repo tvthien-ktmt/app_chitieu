@@ -3,24 +3,27 @@ package com.example.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +34,7 @@ import com.example.logic.formatMoney
 import com.example.logic.formatSigned
 import com.example.model.LimitTone
 import com.example.model.Transaction
+import com.example.ui.theme.BrandPrimary
 import com.example.ui.theme.DividerColor
 import com.example.ui.theme.ExpenseRed
 import com.example.ui.theme.IncomeGreen
@@ -44,11 +48,16 @@ fun OverviewScreen(
     state: MainUiState,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
+    onJumpToCurrentMonth: () -> Unit,
     onRetry: () -> Unit,
+    onRetryCarry: () -> Unit,
     onTransactionClick: (Transaction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val listState = rememberLazyListState()
+
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .testTag("overview_list"),
@@ -60,6 +69,7 @@ fun OverviewScreen(
                 month = state.selectedMonth,
                 onPrevious = onPreviousMonth,
                 onNext = onNextMonth,
+                onTitleClick = onJumpToCurrentMonth,
             )
         }
 
@@ -83,18 +93,41 @@ fun OverviewScreen(
                     LoadingStateView()
                 }
             }
+            state.isWaitingForNetwork -> {
+                item(key = "waiting_network") {
+                    ErrorStateView(
+                        message = "Đang chờ kết nối mạng…",
+                        onRetry = onRetry,
+                    )
+                }
+            }
             else -> {
                 item(key = "balance_card") {
+                    val balance = state.summary.balance
                     val balanceText = when {
+                        balance != null -> formatMoney(balance)
                         state.carryState is CarryState.Loading -> "…"
-                        state.summary.balance != null -> formatMoney(state.summary.balance!!)
                         else -> "—"
                     }
-                    val carryText = when (val c = state.carryState) {
-                        CarryState.Loading -> "Từ tháng trước: …"
-                        is CarryState.Success -> "Từ tháng trước: ${formatMoney(c.amount)}"
-                        CarryState.Error -> "Từ tháng trước: —"
+                    val balanceColor = when {
+                        balance != null && balance < 0L -> ExpenseRed
+                        else -> TextPrimary
                     }
+                    val carryLast = state.carryState.lastAmount
+                    val carryText = when (state.carryState) {
+                        is CarryState.Loading -> if (carryLast != null) {
+                            "Từ tháng trước: ${formatMoney(carryLast)}"
+                        } else {
+                            "Từ tháng trước: …"
+                        }
+                        is CarryState.Success -> "Từ tháng trước: ${formatMoney(state.carryState.amount)}"
+                        is CarryState.Error -> if (carryLast != null) {
+                            "Từ tháng trước: ${formatMoney(carryLast)} (chưa cập nhật)"
+                        } else {
+                            "Từ tháng trước: —"
+                        }
+                    }
+
                     SectionCard(modifier = Modifier.testTag("balance_card")) {
                         Text(
                             text = "Số dư hiện có",
@@ -105,7 +138,7 @@ fun OverviewScreen(
                         Text(
                             text = balanceText,
                             style = MaterialTheme.typography.displaySmall,
-                            color = TextPrimary,
+                            color = balanceColor,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
@@ -115,16 +148,53 @@ fun OverviewScreen(
                         Text(
                             text = carryText,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
+                            color = if (state.carryState is CarryState.Error && carryLast != null) {
+                                WarningOrange
+                            } else {
+                                TextSecondary
+                            },
                             modifier = Modifier.testTag("carry_amount"),
                         )
-                        if (state.carryState is CarryState.Error) {
-                            Spacer(modifier = Modifier.height(6.dp))
+                        if (state.hasPendingWrites) {
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Không tải được số dư tháng trước. Kiểm tra mạng.",
+                                text = "Số dư có thể chưa cập nhật",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = WarningOrange,
                             )
+                        }
+                        if (state.carryState is CarryState.Error) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (carryLast == null) {
+                                        "Không tải được số dư tháng trước."
+                                    } else {
+                                        "Không cập nhật được số dư tháng trước."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = WarningOrange,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = onRetryCarry,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("retry_carry_button"),
+                                ) {
+                                    Text(
+                                        text = "Thử lại",
+                                        color = BrandPrimary,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -317,7 +387,7 @@ fun OverviewScreen(
 private fun SummaryRow(
     label: String,
     value: String,
-    valueColor: androidx.compose.ui.graphics.Color,
+    valueColor: Color,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),

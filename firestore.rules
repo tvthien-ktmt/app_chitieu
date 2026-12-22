@@ -36,7 +36,7 @@ service cloud.firestore {
 
     function isValidTransaction(data) {
       return data.keys().hasAll(['type', 'amount', 'signed', 'category', 'note', 'date']) &&
-             data.keys().hasOnly(['type', 'amount', 'signed', 'category', 'note', 'date']) &&
+             data.keys().hasOnly(['type', 'amount', 'signed', 'category', 'note', 'date', 'createdAt']) &&
              data.type in ['THU', 'CHI', 'LAI', 'LO'] &&
              data.amount is int &&
              data.amount >= 1 &&
@@ -53,7 +53,8 @@ service cloud.firestore {
              data.note is string &&
              data.note.size() <= 100 &&
              data.date is string &&
-             data.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+             data.date.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$') &&
+             (!('createdAt' in data) || (data.createdAt is int && data.createdAt >= 0));
     }
 
     function isValidLimit(data) {
@@ -62,6 +63,14 @@ service cloud.firestore {
              data.amount is int &&
              data.amount >= 1 &&
              data.amount <= 999999999999;
+    }
+
+    function isValidProfile(data) {
+      return data.keys().hasAll(['name']) &&
+             data.keys().hasOnly(['name']) &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 40;
     }
 
     match /users/{userId}/transactions/{txId} {
@@ -89,6 +98,18 @@ service cloud.firestore {
                        isValidLimit(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['amount']);
       allow delete: if isOwner(userId) && isValidMonthId(monthId);
+    }
+
+    match /users/{userId}/settings/{docId} {
+      allow get: if isOwner(userId) && docId == 'profile';
+      allow create: if isOwner(userId) &&
+                       docId == 'profile' &&
+                       isValidProfile(incoming());
+      allow update: if isOwner(userId) &&
+                       docId == 'profile' &&
+                       isValidProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name']);
+      allow delete: if false;
     }
   }
 }

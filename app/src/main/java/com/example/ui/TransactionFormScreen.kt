@@ -1,6 +1,7 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,8 +19,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,16 +33,23 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.logic.parseMoney
 import com.example.model.Categories
 import com.example.model.TransactionFormRequest
@@ -58,18 +64,23 @@ import com.example.ui.theme.ExpenseRed
 import com.example.ui.theme.IncomeGreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
+import java.time.YearMonth
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TransactionFormScreen(
     request: TransactionFormRequest,
+    selectedMonth: YearMonth,
     onClose: () -> Unit,
-    onSave: (txId: String, type: TxType, amount: Long, category: String, note: String, dateIso: String) -> Unit,
+    onSave: (txId: String, isEdit: Boolean, type: TxType, amount: Long, category: String, note: String, dateIso: String) -> Unit,
     onDelete: (txId: String) -> Unit,
 ) {
     BackHandler(onBack = onClose)
 
     val isBusinessEdit = request.isEdit && request.initialType.isBusiness
+    val amountFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     var typeIndex by rememberSaveable(request.txId) {
         mutableIntStateOf(
@@ -109,6 +120,17 @@ fun TransactionFormScreen(
         mutableStateOf(false)
     }
 
+    // Auto-focus amount input and show numeric keyboard on Add form open.
+    LaunchedEffect(request.txId, request.isEdit) {
+        if (!request.isEdit) {
+            delay(150L)
+            runCatching {
+                amountFocusRequester.requestFocus()
+                keyboardController?.show()
+            }
+        }
+    }
+
     val activeType = if (isBusinessEdit) {
         if (typeIndex == 0) TxType.LAI else TxType.LO
     } else {
@@ -116,6 +138,12 @@ fun TransactionFormScreen(
     }
 
     val categories = if (activeType == TxType.THU) Categories.THU else Categories.CHI
+    val isViewingOtherMonth = !request.isEdit && selectedMonth != YearMonth.now()
+    val otherMonthHint = if (isViewingOtherMonth) {
+        "Đang xem tháng ${selectedMonth.monthValue.toString().padStart(2, '0')}/${selectedMonth.year} — hãy kiểm tra lại ngày."
+    } else {
+        null
+    }
 
     Column(
         modifier = Modifier
@@ -135,7 +163,7 @@ fun TransactionFormScreen(
                 modifier = Modifier.testTag("form_back_button"),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    painter = painterResource(R.drawable.ic_back),
                     contentDescription = "Quay lại",
                     tint = TextPrimary,
                 )
@@ -182,6 +210,7 @@ fun TransactionFormScreen(
                 label = "Số tiền",
                 errorText = amountError,
                 testTag = "form_amount_input",
+                modifier = Modifier.focusRequester(amountFocusRequester),
             )
 
             if (!isBusinessEdit) {
@@ -260,6 +289,7 @@ fun TransactionFormScreen(
             DateSelectorField(
                 dateIso = dateIso,
                 onDateSelected = { dateIso = it },
+                helperText = otherMonthHint,
             )
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -274,7 +304,7 @@ fun TransactionFormScreen(
                     }
                     hasSubmitted = true
                     val finalCategory = if (isBusinessEdit) Categories.BUSINESS else selectedCategory
-                    onSave(request.txId, activeType, amount, finalCategory, note, dateIso)
+                    onSave(request.txId, request.isEdit, activeType, amount, finalCategory, note, dateIso)
                 },
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -297,7 +327,7 @@ fun TransactionFormScreen(
                     onClick = { showDeleteDialog = true },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = ExpenseRed),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, ExpenseRed),
+                    border = BorderStroke(1.dp, ExpenseRed),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)

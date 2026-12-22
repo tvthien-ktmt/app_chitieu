@@ -31,6 +31,7 @@ data class Transaction(
     val category: String = "",
     val note: String = "",
     val date: String = "",
+    val createdAt: Long = 0L,
 ) {
     val txType: TxType
         get() = TxType.fromCode(type) ?: TxType.CHI
@@ -62,6 +63,7 @@ object Categories {
     const val MAX_AMOUNT = 999_999_999_999L
     const val MAX_NOTE_LENGTH = 100
     const val MAX_CATEGORY_LENGTH = 50
+    const val MAX_PROFILE_NAME_LENGTH = 40
 }
 
 enum class AppTab(val label: String) {
@@ -132,4 +134,5 @@ data class TransactionFormRequest(
     val initialCategory: String = "",
     val initialNote: String = "",
     val initialDate: String = "",
+    val initialCreatedAt: Long = 0L,
 )

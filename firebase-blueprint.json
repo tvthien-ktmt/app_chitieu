@@ -29,6 +29,10 @@
         "date": {
           "type": "string",
           "description": "Ngày giao dịch định dạng yyyy-MM-dd."
+        },
+        "createdAt": {
+          "type": "integer",
+          "description": "Tùy chọn: thời điểm tạo giao dịch theo mili giây epoch (>= 0), giữ nguyên khi sửa."
         }
       },
       "required": ["type", "amount", "signed", "category", "note", "date"]
@@ -44,6 +48,18 @@
         }
       },
       "required": ["amount"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Tên hiển thị do người dùng tự đặt trong ứng dụng.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Tên hiển thị từ 1 đến 40 ký tự."
+        }
+      },
+      "required": ["name"]
     }
   },
   "firestore": {
@@ -54,6 +70,10 @@
     "/users/{userId}/limits/{monthId}": {
       "schema": { "$ref": "#/entities/MonthlyLimit" },
       "description": "Hạn mức chi tiêu theo tháng (monthId dạng yyyy-MM) của từng người dùng."
+    },
+    "/users/{userId}/settings/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Thiết lập hồ sơ cá nhân của người dùng (docId = profile)."
     }
   }
 }

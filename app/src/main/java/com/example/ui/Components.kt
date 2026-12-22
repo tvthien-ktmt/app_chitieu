@@ -17,11 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,11 +42,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.logic.VndVisualTransformation
 import com.example.logic.dateToIso
 import com.example.logic.epochMillisToLocalDate
@@ -104,6 +101,7 @@ fun MonthSelector(
     month: YearMonth,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    onTitleClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -124,26 +122,35 @@ fun MonthSelector(
                 modifier = Modifier.testTag("month_prev_button"),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                    painter = painterResource(R.drawable.ic_chevron_left),
                     contentDescription = "Tháng trước",
                     tint = TextPrimary,
                 )
             }
-            Text(
-                text = formatMonthLabel(month),
-                style = MaterialTheme.typography.titleLarge,
-                color = TextPrimary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("month_label"),
-            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onTitleClick)
+                    .testTag("month_label"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = formatMonthLabel(month),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             IconButton(
                 onClick = onNext,
                 modifier = Modifier.testTag("month_next_button"),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    painter = painterResource(R.drawable.ic_chevron_right),
                     contentDescription = "Tháng sau",
                     tint = TextPrimary,
                 )
@@ -166,7 +173,7 @@ fun PendingWritesBanner(modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
-            imageVector = Icons.Outlined.Sync,
+            painter = painterResource(R.drawable.ic_sync),
             contentDescription = null,
             tint = WarningOrange,
             modifier = Modifier.size(18.dp),
@@ -236,6 +243,7 @@ fun DateSelectorField(
     onDateSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
     label: String = "Ngày",
+    helperText: String? = null,
 ) {
     var showPicker by remember { mutableStateOf(false) }
 
@@ -267,10 +275,18 @@ fun DateSelectorField(
                 softWrap = false,
             )
             Icon(
-                imageVector = Icons.Outlined.CalendarToday,
+                painter = painterResource(R.drawable.ic_calendar),
                 contentDescription = "Chọn ngày",
                 tint = BrandPrimary,
                 modifier = Modifier.size(20.dp),
+            )
+        }
+        if (helperText != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = helperText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = WarningOrange,
             )
         }
     }
@@ -361,12 +377,13 @@ fun TransactionRow(
     tx: Transaction,
     onClick: (() -> Unit)? = null,
     showDate: Boolean = true,
+    verticalPaddingDp: Int = 8,
     modifier: Modifier = Modifier,
 ) {
     val amountColor = if (tx.txType.isPositive) IncomeGreen else ExpenseRed
     val clickMod = if (onClick != null) {
         Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
     } else Modifier
 
@@ -375,7 +392,7 @@ fun TransactionRow(
             .fillMaxWidth()
             .then(clickMod)
             .heightIn(min = 52.dp)
-            .padding(vertical = 8.dp, horizontal = 2.dp),
+            .padding(vertical = verticalPaddingDp.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {

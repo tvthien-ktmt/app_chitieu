@@ -170,4 +170,14 @@ class ViNhoLogicTest {
         assertEquals(1, bizGroups.size)
         assertEquals(250_000L, bizGroups[0].net)
     }
+
+    @Test
+    fun sameDaySortingUsesCreatedAtDescendingAndLegacyZeroLast() {
+        val legacy = tx("zzz", TxType.CHI, 10_000L, "Khác", "Cũ", "2026-12-22").copy(createdAt = 0L)
+        val earlier = tx("bbb", TxType.CHI, 20_000L, "Ăn uống", "Sáng", "2026-12-22").copy(createdAt = 1000L)
+        val later = tx("aaa", TxType.CHI, 30_000L, "Ăn uống", "Trưa", "2026-12-22").copy(createdAt = 2000L)
+
+        val grouped = groupTransactionsByDate(listOf(legacy, earlier, later))
+        assertEquals(listOf("aaa", "bbb", "zzz"), grouped.single().items.map { it.id })
+    }
 }

@@ -105,7 +105,12 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = customName ?: "Chưa đặt tên",
+                            text = when (state.profileState) {
+                                is ProfileState.Ready -> state.profileState.name
+                                ProfileState.Loading -> "Đang tải…"
+                                ProfileState.NeedsName,
+                                ProfileState.Error -> "Chưa đặt tên"
+                            },
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = TextPrimary,
                             modifier = Modifier.testTag("settings_user_name"),

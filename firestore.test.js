@@ -10,6 +10,14 @@ let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
+const OWNER_EMAIL = "tvthiendutudn@gmail.com";
+const OWNER_TOKEN = { email: OWNER_EMAIL, email_verified: true };
+const OTHER_EMAIL_TOKEN = { email: "other@example.com", email_verified: true };
+const UNVERIFIED_OWNER_TOKEN = { email: OWNER_EMAIL, email_verified: false };
+
+function ownerDb() {
+  return testEnv.authenticatedContext(ALICE_UID, OWNER_TOKEN).firestore();
+}
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
@@ -124,7 +132,7 @@ test("Cross-user access is strictly denied across transactions, limits, and prof
       .set({ name: "Bob" });
   });
 
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, OWNER_TOKEN).firestore();
   await assertFails(
     aliceDb.collection("users").doc(BOB_UID).collection("transactions").get()
   );
@@ -179,7 +187,7 @@ test("Cross-user access is strictly denied across transactions, limits, and prof
 });
 
 test("Owner can create, update with immutable createdAt, and edit legacy docs without createdAt", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDb = ownerDb();
   const txCol = aliceDb
     .collection("users")
     .doc(ALICE_UID)
@@ -233,7 +241,7 @@ test("Owner can create, update with immutable createdAt, and edit legacy docs wi
 });
 
 test("Invalid transaction payloads are rejected", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDb = ownerDb();
   const txCol = aliceDb
     .collection("users")
     .doc(ALICE_UID)
@@ -270,7 +278,7 @@ test("Invalid transaction payloads are rejected", async () => {
 });
 
 test("Owner can manage monthly limits and custom profile name; invalid inputs rejected", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDb = ownerDb();
   const limitsCol = aliceDb
     .collection("users")
     .doc(ALICE_UID)
@@ -293,4 +301,71 @@ test("Owner can manage monthly limits and custom profile name; invalid inputs re
   await assertFails(settingsCol.doc("profile").set({ name: "Minh", extra: true }));
   await assertFails(settingsCol.doc("other").set({ name: "Minh" }));
   await assertFails(settingsCol.doc("profile").delete());
+});
+
+test("Non-owner email and unverified owner email are strictly denied", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("transactions")
+      .doc("tx_owner")
+      .set(validThu());
+    await db
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("limits")
+      .doc("2026-12")
+      .set({ amount: 3000000 });
+    await db
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("settings")
+      .doc("profile")
+      .set({ name: "Chủ ví" });
+  });
+
+  const wrongEmailDb = testEnv
+    .authenticatedContext(ALICE_UID, OTHER_EMAIL_TOKEN)
+    .firestore();
+  const unverifiedDb = testEnv
+    .authenticatedContext(ALICE_UID, UNVERIFIED_OWNER_TOKEN)
+    .firestore();
+
+  for (const db of [wrongEmailDb, unverifiedDb]) {
+    await assertFails(
+      db.collection("users").doc(ALICE_UID).collection("transactions").get()
+    );
+    await assertFails(
+      db
+        .collection("users")
+        .doc(ALICE_UID)
+        .collection("transactions")
+        .doc("tx_new")
+        .set(validChi())
+    );
+    await assertFails(
+      db.collection("users").doc(ALICE_UID).collection("limits").doc("2026-12").get()
+    );
+    await assertFails(
+      db
+        .collection("users")
+        .doc(ALICE_UID)
+        .collection("limits")
+        .doc("2026-12")
+        .set({ amount: 1000000 })
+    );
+    await assertFails(
+      db.collection("users").doc(ALICE_UID).collection("settings").doc("profile").get()
+    );
+    await assertFails(
+      db
+        .collection("users")
+        .doc(ALICE_UID)
+        .collection("settings")
+        .doc("profile")
+        .set({ name: "Hacker" })
+    );
+  }
 });

@@ -107,6 +107,8 @@ class MainViewModel(
     private var carryJob: Job? = null
     private var carryRequestToken: Long = 0L
     private var wasPendingWrites: Boolean = false
+    @Volatile
+    private var isShutDown: Boolean = false
 
     init {
         startProfileObservation()
@@ -171,20 +173,22 @@ class MainViewModel(
         if (trimmed.isEmpty()) return
         // Optimistically update UI so user proceeds smoothly even on flaky connections.
         _uiState.update { it.copy(profileState = ProfileState.Ready(trimmed)) }
-        _messages.tryEmit("Đã lưu tên hiển thị")
+        _messages.tryEmit("Đã ghi, đang chờ đồng bộ")
         repository.saveProfileName(
             userId = currentUserId,
             name = trimmed,
-            onSuccess = {},
+            onSuccess = { _messages.tryEmit("Đã lưu tên hiển thị") },
             onFailure = { _messages.tryEmit("Không lưu được tên") },
         )
     }
 
     fun refreshCarry() {
+        if (isShutDown) return
         loadCarry(_uiState.value.selectedMonth)
     }
 
     private fun startProfileObservation() {
+        if (isShutDown) return
         profileListenerJob?.cancel()
         profileListenerJob = viewModelScope.launch {
             repository.observeProfileName(currentUserId)
@@ -195,21 +199,25 @@ class MainViewModel(
                         else state.copy(profileState = ProfileState.Error)
                     }
                 }
-                .collect { name ->
+                .collect { snapshot ->
                     _uiState.update { state ->
-                        state.copy(
-                            profileState = if (name != null) {
-                                ProfileState.Ready(name)
-                            } else {
-                                ProfileState.NeedsName
-                            }
-                        )
+                        when {
+                            snapshot.name != null -> state.copy(
+                                profileState = ProfileState.Ready(snapshot.name)
+                            )
+                            // Only ask for name when server confirms no profile document exists.
+                            !snapshot.isFromCache -> state.copy(
+                                profileState = ProfileState.NeedsName
+                            )
+                            else -> state
+                        }
                     }
                 }
         }
     }
 
     private fun startMonthObservation(month: YearMonth) {
+        if (isShutDown) return
         txListenerJob?.cancel()
         txListenerJob = viewModelScope.launch {
             repository.observeMonthTransactions(currentUserId, month)
@@ -261,6 +269,7 @@ class MainViewModel(
     }
 
     private fun loadCarry(month: YearMonth) {
+        if (isShutDown) return
         val token = ++carryRequestToken
         val previousForSameMonth = if (_uiState.value.selectedMonth == month) {
             _uiState.value.carryState.lastAmount
@@ -346,18 +355,22 @@ class MainViewModel(
     ) {
         val selectedMonth = _uiState.value.selectedMonth
         val txMonth = YearMonth.from(parseIsoDate(dateIso))
-        val feedback = if (txMonth != selectedMonth) {
-            "Đã ghi vào tháng ${txMonth.monthValue.toString().padStart(2, '0')}/${txMonth.year}"
-        } else if (isEdit) {
-            "Đã cập nhật giao dịch"
+        val monthSuffix = if (txMonth != selectedMonth) {
+            " vào tháng ${txMonth.monthValue.toString().padStart(2, '0')}/${txMonth.year}"
         } else {
-            "Đã lưu giao dịch"
+            ""
+        }
+        val pendingFeedback = "Đã ghi$monthSuffix, đang chờ đồng bộ"
+        val confirmedFeedback = when {
+            txMonth != selectedMonth -> "Đã lưu vào tháng ${txMonth.monthValue.toString().padStart(2, '0')}/${txMonth.year}"
+            isEdit -> "Đã cập nhật giao dịch"
+            else -> "Đã lưu giao dịch"
         }
 
         if (closeAfterTrigger) {
             _uiState.update { it.copy(formRequest = null) }
         }
-        _messages.tryEmit(feedback)
+        _messages.tryEmit(pendingFeedback)
 
         repository.saveTransaction(
             userId = currentUserId,
@@ -368,18 +381,24 @@ class MainViewModel(
             category = category,
             note = note,
             dateIso = dateIso,
-            onSuccess = { refreshCarry() },
+            onSuccess = {
+                _messages.tryEmit(confirmedFeedback)
+                refreshCarry()
+            },
             onFailure = { _messages.tryEmit("Không lưu được") },
         )
     }
 
     fun deleteTransaction(txId: String) {
         _uiState.update { it.copy(formRequest = null) }
-        _messages.tryEmit("Đã xóa giao dịch")
+        _messages.tryEmit("Đã ghi, đang chờ đồng bộ")
         repository.deleteTransaction(
             userId = currentUserId,
             txId = txId,
-            onSuccess = { refreshCarry() },
+            onSuccess = {
+                _messages.tryEmit("Đã xóa giao dịch")
+                refreshCarry()
+            },
             onFailure = { _messages.tryEmit("Không xóa được") },
         )
     }
@@ -387,12 +406,12 @@ class MainViewModel(
     fun newQuickBusinessId(): String = repository.newTransactionId(currentUserId)
 
     fun saveMonthlyLimit(month: YearMonth, amount: Long?) {
-        _messages.tryEmit("Đã ghi, đang đồng bộ")
+        _messages.tryEmit("Đã ghi, đang chờ đồng bộ")
         if (amount == null || amount <= 0L) {
             repository.deleteLimit(
                 userId = currentUserId,
                 month = month,
-                onSuccess = {},
+                onSuccess = { _messages.tryEmit("Đã xóa hạn mức") },
                 onFailure = { _messages.tryEmit("Không lưu được") },
             )
         } else {
@@ -400,7 +419,7 @@ class MainViewModel(
                 userId = currentUserId,
                 month = month,
                 amount = amount,
-                onSuccess = {},
+                onSuccess = { _messages.tryEmit("Đã lưu hạn mức") },
                 onFailure = { _messages.tryEmit("Không lưu được") },
             )
         }
@@ -416,11 +435,21 @@ class MainViewModel(
         }
     }
 
-    override fun onCleared() {
-        super.onCleared()
+    fun shutdown() {
+        isShutDown = true
+        cancelActiveJobs()
+    }
+
+    private fun cancelActiveJobs() {
         profileListenerJob?.cancel()
         txListenerJob?.cancel()
         limitListenerJob?.cancel()
         carryJob?.cancel()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        isShutDown = true
+        cancelActiveJobs()
     }
 }

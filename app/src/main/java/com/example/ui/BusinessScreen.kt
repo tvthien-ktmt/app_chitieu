@@ -32,6 +32,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -92,7 +93,7 @@ fun BusinessScreen(
     var dateIso by rememberSaveable { mutableStateOf(dateToIso(LocalDate.now())) }
     var dateManuallyPicked by rememberSaveable { mutableStateOf(false) }
     var pendingDocId by rememberSaveable { mutableStateOf(newQuickId()) }
-    var isSaveLocked by rememberSaveable { mutableStateOf(false) }
+    var isSaveLocked by remember { mutableStateOf(false) }
 
     // Keep default date synced to today when app resumes overnight, unless user picked a date manually.
     DisposableEffect(lifecycleOwner, dateManuallyPicked) {
@@ -130,7 +131,11 @@ fun BusinessScreen(
 
         item(key = "net_profit_card") {
             val summary = state.summary
+            val hideNetValue = state.isLoadingTransactions ||
+                state.transactionsError != null ||
+                state.isWaitingForNetwork
             val netColor = when {
+                hideNetValue -> TextPrimary
                 summary.laiRong > 0 -> IncomeGreen
                 summary.laiRong < 0 -> ExpenseRed
                 else -> TextPrimary
@@ -143,7 +148,7 @@ fun BusinessScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (state.isLoadingTransactions) "…" else formatSigned(summary.laiRong),
+                    text = if (hideNetValue) "—" else formatSigned(summary.laiRong),
                     style = MaterialTheme.typography.displaySmall,
                     color = netColor,
                     maxLines = 1,
@@ -153,8 +158,8 @@ fun BusinessScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = if (state.isLoadingTransactions) {
-                        "Lời … · Lỗ …"
+                    text = if (hideNetValue) {
+                        "Lời — · Lỗ —"
                     } else {
                         "Lời ${formatMoney(summary.loi)} · Lỗ ${formatMoney(summary.lo)}"
                     },
@@ -276,6 +281,8 @@ fun BusinessScreen(
                             amountDigits = ""
                             amountError = null
                             note = ""
+                            dateManuallyPicked = false
+                            dateIso = dateToIso(LocalDate.now())
                             pendingDocId = newQuickId()
                             scope.launch {
                                 delay(1000L)

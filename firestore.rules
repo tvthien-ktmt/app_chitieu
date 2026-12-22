@@ -19,7 +19,10 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isSignedIn() &&
+             request.auth.uid == userId &&
+             request.auth.token.email == "tvthiendutudn@gmail.com" &&
+             request.auth.token.email_verified == true;
     }
 
     function isValidId(id) {

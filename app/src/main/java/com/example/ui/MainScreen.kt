@@ -1,18 +1,12 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -24,14 +18,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -77,54 +69,18 @@ fun MainScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { msg ->
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(msg)
         }
     }
 
-    // While loading the profile name, don't ask "Bạn tên gì?".
-    when (state.profileState) {
-        ProfileState.Loading -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(AppBackground)
-                    .safeDrawingPadding(),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = BrandPrimary)
-            }
-            return
-        }
-        ProfileState.NeedsName -> {
-            ProfileSetupScreen(
-                onSaveName = viewModel::saveProfileName,
-                onSignOut = onSignOut,
-            )
-            return
-        }
-        ProfileState.Error -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(AppBackground)
-                    .safeDrawingPadding()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    ErrorStateView(
-                        message = "Không tải được thông tin cá nhân. Kiểm tra mạng.",
-                        onRetry = viewModel::retryProfile,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    TextButton(onClick = onSignOut) {
-                        Text(text = "Đăng xuất", color = TextSecondary)
-                    }
-                }
-            }
-            return
-        }
-        is ProfileState.Ready -> Unit
+    // Enter main screen immediately even when offline; prompt only when server confirms no profile exists.
+    if (state.profileState == ProfileState.NeedsName) {
+        ProfileSetupScreen(
+            onSaveName = viewModel::saveProfileName,
+            onSignOut = onSignOut,
+        )
+        return
     }
 
     val activeForm = state.formRequest

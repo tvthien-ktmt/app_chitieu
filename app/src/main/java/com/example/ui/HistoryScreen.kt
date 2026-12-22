@@ -1,7 +1,6 @@
 package com.example.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -36,6 +35,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -276,7 +282,80 @@ fun HistoryScreen(
                                 .padding(bottom = if (isLast) 6.dp else 0.dp)
                                 .clip(shape)
                                 .background(CardSurface)
-                                .border(width = 1.dp, color = DividerColor, shape = shape)
+                                .drawWithContent {
+                                    drawContent()
+                                    val strokePx = 1.dp.toPx()
+                                    val half = strokePx / 2f
+                                    val r = minOf(16.dp.toPx(), size.width / 2f, size.height / 2f)
+                                    val diameter = r * 2f
+                                    when {
+                                        isFirst && isLast -> {
+                                            drawRoundRect(
+                                                color = DividerColor,
+                                                topLeft = Offset(half, half),
+                                                size = Size(size.width - strokePx, size.height - strokePx),
+                                                cornerRadius = CornerRadius(r, r),
+                                                style = Stroke(width = strokePx),
+                                            )
+                                        }
+                                        isFirst -> {
+                                            val path = Path().apply {
+                                                moveTo(half, size.height)
+                                                lineTo(half, half + r)
+                                                arcTo(
+                                                    rect = Rect(half, half, half + diameter, half + diameter),
+                                                    startAngleDegrees = 180f,
+                                                    sweepAngleDegrees = 90f,
+                                                    forceMoveTo = false,
+                                                )
+                                                lineTo(size.width - half - r, half)
+                                                arcTo(
+                                                    rect = Rect(size.width - half - diameter, half, size.width - half, half + diameter),
+                                                    startAngleDegrees = 270f,
+                                                    sweepAngleDegrees = 90f,
+                                                    forceMoveTo = false,
+                                                )
+                                                lineTo(size.width - half, size.height)
+                                            }
+                                            drawPath(path, color = DividerColor, style = Stroke(width = strokePx))
+                                        }
+                                        isLast -> {
+                                            val path = Path().apply {
+                                                moveTo(half, 0f)
+                                                lineTo(half, size.height - half - r)
+                                                arcTo(
+                                                    rect = Rect(half, size.height - half - diameter, half + diameter, size.height - half),
+                                                    startAngleDegrees = 180f,
+                                                    sweepAngleDegrees = -90f,
+                                                    forceMoveTo = false,
+                                                )
+                                                lineTo(size.width - half - r, size.height - half)
+                                                arcTo(
+                                                    rect = Rect(size.width - half - diameter, size.height - half - diameter, size.width - half, size.height - half),
+                                                    startAngleDegrees = 90f,
+                                                    sweepAngleDegrees = -90f,
+                                                    forceMoveTo = false,
+                                                )
+                                                lineTo(size.width - half, 0f)
+                                            }
+                                            drawPath(path, color = DividerColor, style = Stroke(width = strokePx))
+                                        }
+                                        else -> {
+                                            drawLine(
+                                                color = DividerColor,
+                                                start = Offset(half, 0f),
+                                                end = Offset(half, size.height),
+                                                strokeWidth = strokePx,
+                                            )
+                                            drawLine(
+                                                color = DividerColor,
+                                                start = Offset(size.width - half, 0f),
+                                                end = Offset(size.width - half, size.height),
+                                                strokeWidth = strokePx,
+                                            )
+                                        }
+                                    }
+                                }
                                 .testTag("history_tx_${tx.id}"),
                         ) {
                             TransactionRow(

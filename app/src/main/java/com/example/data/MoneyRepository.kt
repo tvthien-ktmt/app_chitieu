@@ -29,6 +29,11 @@ data class MonthTransactionsSnapshot(
     val isFromCache: Boolean,
 )
 
+data class ProfileSnapshot(
+    val name: String?,
+    val isFromCache: Boolean,
+)
+
 object FirestoreProvider {
     @Volatile
     private var configuredDatabaseId: String? = null
@@ -81,7 +86,7 @@ class MoneyRepository(
     fun newTransactionId(userId: String): String =
         transactionsCol(userId).document().id
 
-    fun observeProfileName(userId: String): Flow<String?> = callbackFlow {
+    fun observeProfileName(userId: String): Flow<ProfileSnapshot> = callbackFlow {
         if (userId.isBlank() || auth.currentUser?.uid != userId) {
             close(IllegalStateException("Chưa đăng nhập."))
             return@callbackFlow
@@ -97,16 +102,17 @@ class MoneyRepository(
                     return@addSnapshotListener
                 }
                 if (snapshot != null) {
-                    // Ignore empty initial cache snapshots so we don't prompt before server responds.
-                    if (snapshot.metadata.isFromCache && !snapshot.exists() && !snapshot.metadata.hasPendingWrites()) {
-                        return@addSnapshotListener
-                    }
                     val name = if (snapshot.exists()) {
                         snapshot.getString("name")?.trim()?.takeIf { it.isNotEmpty() }
                     } else {
                         null
                     }
-                    trySend(name)
+                    trySend(
+                        ProfileSnapshot(
+                            name = name,
+                            isFromCache = snapshot.metadata.isFromCache,
+                        )
+                    )
                 }
             }
         awaitClose { listener.remove() }
